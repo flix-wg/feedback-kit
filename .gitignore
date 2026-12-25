@@ -4,6 +4,9 @@ dist/
 __pycache__/
 *.egg-info/
 server/feedback_kit/widget.js
+# Copied from the root by the scripts, for the packages.
+server/LICENSE
+browser/LICENSE
 browser/test-results/
 browser/playwright-report/
 .ruff_cache/

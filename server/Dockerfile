@@ -9,7 +9,7 @@ RUN npm run build
 FROM python:3.12-slim AS wheel
 COPY --from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /usr/local/bin/uv
 WORKDIR /server
-COPY server/pyproject.toml server/uv.lock server/schema.sql ./
+COPY server/pyproject.toml server/uv.lock server/schema.sql LICENSE ./
 COPY server/feedback_kit/ feedback_kit/
 COPY --from=widget /browser/dist/widget.js feedback_kit/widget.js
 # The versions and hashes of uv.lock, so the image runs what the tests ran.

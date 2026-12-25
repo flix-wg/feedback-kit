@@ -3,6 +3,7 @@ name = "feedback-kit"
 version = "0.1.0"
 description = "A small feedback form whose entries stay in the app's own Postgres database"
 requires-python = ">=3.12"
+license = "MIT"
 dependencies = ["fastapi>=0.115", "sqlalchemy[asyncio]>=2.0.30,<3"]
 
 [project.optional-dependencies]

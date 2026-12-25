@@ -6,6 +6,7 @@ SHOTS="${SHOTS:-$ROOT/dist/shots}"
 mkdir -p "$SHOTS" "$ROOT/dist"
 trap cleanup EXIT
 cleanup
+licence
 start_postgres
 
 step() { printf '\n== %s\n' "$*"; }
@@ -21,6 +22,10 @@ node_run examples/react "npm ci --no-audit --no-fund >/dev/null && npm install -
 
 step "server: lint, types, tests against Postgres, wheel"
 py_run "uv sync -q --locked && uv run ruff check . ../examples/fastapi && uv run ruff format --check . ../examples/fastapi && uv run pyright && uv run pytest -q && uv build -q --wheel --out-dir ../dist" 2>&1 | grep -v 'notice\]'
+
+echo "both packages carry the licence and the widget:"
+python3 -m zipfile -l dist/feedback_kit-0.1.0-py3-none-any.whl | grep -cE 'licenses/LICENSE|feedback_kit/widget.js' | grep -qx 2
+tar -tzf dist/feedback-kit-0.1.0.tgz | grep -cE '^package/(LICENSE|dist/widget.js)$' | grep -qx 2
 
 step "end to end: the wheel in the FastAPI example, the container, a page on another origin, the npm package"
 EP_PASSWORD="$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')"

@@ -10,6 +10,12 @@ PG_IMAGE=postgres:19.0-alpine
 
 CACHE=(-v fbk-cache:/cache -e XDG_CACHE_HOME=/cache/xdg -e npm_config_cache=/cache/npm -e UV_CACHE_DIR=/cache/uv -e PIP_CACHE_DIR=/cache/pip)
 
+# The packages take the licence from their own folders.
+licence() {
+  cp "$ROOT/LICENSE" "$ROOT/server/LICENSE"
+  cp "$ROOT/LICENSE" "$ROOT/browser/LICENSE"
+}
+
 cleanup() {
   docker ps -a --format '{{.Names}}' | grep '^fbk-' | xargs -r docker rm -f >/dev/null 2>&1 || true
   docker network ls --format '{{.Name}}' | grep '^fbk-' | xargs -r docker network rm >/dev/null 2>&1 || true
