@@ -10,12 +10,13 @@ Hosted feedback tools send the message, the visitor's IP address and browser det
 
 ```
 browser/   the widget, TypeScript, no framework, one file
-server/    Python package: public endpoint, inbox API, Postgres storage, container
-inbox/     the page where the team reads feedback, a second web component
+server/    Python package: endpoint, Postgres storage, container
 examples/  plain HTML, React, FastAPI
 ```
 
-The parts meet only at the HTTP contract, which is written down as an OpenAPI file. A backend in another language can implement the same contract.
+The two parts meet only at the HTTP contract, which is written down as an OpenAPI file. A backend in another language can implement the same contract.
+
+Reading feedback is not part of the package. The table is the interface: it is documented and stable, and any internal tool reads it with its own page and its own rights.
 
 ## Setup
 
@@ -36,11 +37,10 @@ open({ kind: "data", context: { paper: "42" } });
 The server, inside an existing FastAPI app:
 
 ```python
-app.include_router(public_router(store, apps={"my-app"}), prefix="/api/feedback")
-app.include_router(inbox_router(store, authorize=team_only), prefix="/internal/feedback")
+app.include_router(router(store, apps={"my-app"}), prefix="/api/feedback")
 ```
 
-Or on its own, for apps in any language: one container with `DATABASE_URL`, the allowed apps and origins, and an inbox token.
+Or on its own, for apps in any language: one container with `DATABASE_URL`, and the allowed apps and origins.
 
 A public CDN such as jsDelivr works too once the package is published, with an integrity hash.
 
@@ -55,10 +55,9 @@ Never stored or logged: IP address, browser string, referrer, cookies, account I
 - **Truth:** "sent" appears only after the server has stored the entry. If sending fails, the text stays.
 - **Limits:** request size, field lengths, number of context fields, sends per visitor and per app and day. The host app can plug in its own limiter.
 - **Origins:** only the listed ones. No cookies are needed or sent.
-- **Inbox:** `authorize` is required, there is no open default. Text is shown as text, never as HTML. The team can list, filter, mark as done, delete one entry and delete everything from one email address.
-- **Retention:** 12 months by default, can be changed. Expired entries are deleted at start, on each new entry and when the inbox is opened. No scheduler needed.
+- **Retention:** 12 months by default, can be changed. Expired entries are deleted at start and on each new entry. No scheduler needed.
 - **Notification:** a callback, a log line or a webhook, always without content.
-- **Storage:** Postgres, in its own schema `feedback`, with one plain SQL file, so the app's own migration tool can run it. Separate minimal rights for sending (insert only) and for the inbox.
+- **Storage:** Postgres, in its own schema `feedback`, with one plain SQL file, so the app's own migration tool can run it. The file documents two sets of rights: one for the endpoint (insert, delete expired), one for a tool that reads, sets the status and deletes entries on request.
 
 ## Look
 
@@ -66,11 +65,11 @@ Shadow DOM, so styles don't leak in or out. Colours, font and corner radius thro
 
 ## Not in the first version
 
-Screenshots, file uploads, votes, public roadmap, replies from the inbox, error tracking, other databases.
+Screenshots, file uploads, votes, public roadmap, an inbox, replies, error tracking, other databases.
 
 ## First users
 
 1. OpenKnowledge web app: feedback button, contact page and "Something wrong with this paper?". Data in the existing Cloud SQL database in the Netherlands.
-2. OpenKnowledge DevTool: the inbox page for the team, and the button.
+2. OpenKnowledge DevTool: has its own page for the team, built separately in DevTool, straight on the table.
 
 Own projects get the same package with their own database, so people's data never mixes.
