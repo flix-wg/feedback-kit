@@ -7,6 +7,9 @@ export interface Texts {
   message: string;
   email: string;
   emailHint: string;
+  contact: string;
+  contactHint: string;
+  contactLabel: string;
   details: string;
   preview: string;
   page: string;
@@ -24,6 +27,7 @@ export interface Texts {
   more: string;
   failed: string;
   limited: string;
+  signedOut: string;
 }
 
 export interface Options {
@@ -38,6 +42,11 @@ export interface Options {
   button?: boolean;
   /** The app's version or build, sent with every entry. */
   version?: string;
+  /**
+   * Whether the visitor is signed in, asked each time the form opens. Then a tick to be contacted
+   * through the account replaces the email field. Needs the server's account check.
+   */
+  account?: () => boolean;
 }
 
 export interface Open {
@@ -55,6 +64,9 @@ const EN: Texts & { kinds: Record<string, string> } = {
   message: "Message",
   email: "Email",
   emailHint: "(only if you want an answer)",
+  contact: "You may contact me about this",
+  contactHint: "We use the email address of your account.",
+  contactLabel: "Contact",
   details: "Also send",
   preview: "What will be sent",
   page: "Page",
@@ -72,6 +84,7 @@ const EN: Texts & { kinds: Record<string, string> } = {
   more: "Send more",
   failed: "Not sent. Your text is still here.",
   limited: "Not sent: too many messages. Try again later. Your text is still here.",
+  signedOut: "Not sent: you are no longer signed in. Sign in again, or send without the tick. Your text is still here.",
   kinds: { general: "General", problem: "Something doesn’t work", idea: "Idea" },
 };
 
@@ -82,6 +95,9 @@ const DE: typeof EN = {
   message: "Nachricht",
   email: "E-Mail",
   emailHint: "(nur für eine Antwort)",
+  contact: "Sie dürfen mich dazu kontaktieren",
+  contactHint: "Wir nutzen die E-Mail-Adresse Ihres Kontos.",
+  contactLabel: "Kontakt",
   details: "Auch senden",
   preview: "Das wird gesendet",
   page: "Seite",
@@ -99,6 +115,7 @@ const DE: typeof EN = {
   more: "Noch etwas senden",
   failed: "Nicht gesendet. Der Text bleibt hier.",
   limited: "Nicht gesendet: zu viele Nachrichten. Bitte später erneut versuchen. Der Text bleibt hier.",
+  signedOut: "Nicht gesendet: Sie sind nicht mehr angemeldet. Bitte neu anmelden oder ohne Häkchen senden. Der Text bleibt hier.",
   kinds: { general: "Allgemein", problem: "Etwas funktioniert nicht", idea: "Idee" },
 };
 
@@ -136,7 +153,7 @@ let root: ShadowRoot | undefined;
 let host: HTMLElement | undefined;
 let dialog: HTMLDialogElement | undefined;
 // Kept until sent, so closing the form by mistake loses nothing.
-let draft = { message: "", email: "" };
+let draft = { message: "", email: "", contact: false };
 // One ID per entry, kept while the same entry is repeated, so the server stores it once.
 let attempt = { body: "", id: "" };
 // While a send is under way, opening the form shows it as it is.
@@ -157,7 +174,7 @@ function uuid(): string {
 }
 
 /** Send until the server confirms or the repeats run out. Return the last status, 0 for no answer. */
-async function deliver(endpoint: string, body: string): Promise<number> {
+async function deliver(endpoint: string, body: string, cookies: boolean): Promise<number> {
   for (let tries = 0; ; tries++) {
     let status = 0;
     let wait = 0;
@@ -165,7 +182,8 @@ async function deliver(endpoint: string, body: string): Promise<number> {
       const response = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        credentials: "omit",
+        // Only to find the account of a person who may be contacted through it.
+        credentials: cookies ? "same-origin" : "omit",
         // Under no-referrer, browsers send Origin: null with a same-origin POST, which is refused.
         // This sends only the origin, never the page's path or query.
         referrerPolicy: "strict-origin",
@@ -227,6 +245,7 @@ export function open(about: Open = {}): void {
   const details = Object.entries(about.details ?? {});
   const ticked = new Set<string>();
   const page = cut(location.pathname, PAGE_CHARS);
+  const signedIn = settings.account?.() ?? false;
   // Sent with every entry under fixed keys, shown with the form's labels, unless the app sets them.
   const automatic: [string, string, string][] = [
     ["title", texts.pageTitle, cut(document.title.trim(), 200)],
@@ -254,17 +273,25 @@ export function open(about: Open = {}): void {
   message.value = draft.message;
   const email = h("input", { name: "email", type: "email", maxlength: "254", autocomplete: "email" });
   email.value = draft.email;
+  const contact = h("input", { name: "contact", type: "checkbox", checked: draft.contact });
   const preview = h("dl");
   const error = h("p", { class: "error", role: "alert" });
   const send = h("button", { type: "submit", class: "primary" }, texts.send);
 
   const update = (): void => {
-    draft = { message: message.value, email: email.value };
+    draft = { message: message.value, email: email.value, contact: contact.checked };
+    const reach: [string, string][] = signedIn
+      ? contact.checked
+        ? [[texts.contactLabel, texts.contactHint]]
+        : []
+      : email.value.trim()
+        ? [[texts.email, email.value.trim()]]
+        : [];
     const rows: [string, string][] = [
       [texts.topic, kinds.find(([value]) => value === kind)![1]],
       [texts.message, message.value.trim() || "—"],
       [texts.page, page],
-      ...(email.value.trim() ? [[texts.email, email.value.trim()] as [string, string]] : []),
+      ...reach,
       ...sent().map(([, label, value]): [string, string] => [label, value]),
     ];
     preview.replaceChildren(...rows.flatMap(([name, value]) => [h("dt", {}, name), h("dd", {}, value)]));
@@ -337,32 +364,33 @@ export function open(about: Open = {}): void {
     send.textContent = texts.sending;
     lock(true);
     error.textContent = "";
+    const reached = signedIn && contact.checked;
     const entry = {
       app: settings.app,
       kind,
       message: message.value.trim(),
       page,
       context: Object.fromEntries(sent().map(([key, , value]) => [key, value])),
-      email: email.value.trim(),
+      ...(signedIn ? (reached ? { contact: true } : {}) : { email: email.value.trim() }),
     };
     const body = JSON.stringify(entry);
     // Changed text is a new entry. The same text again is the same entry, even if it was stored.
     if (body !== attempt.body) attempt = { body, id: uuid() };
     sending = true;
-    const status = await deliver(settings.endpoint, JSON.stringify({ id: attempt.id, ...entry })).finally(() => {
+    const status = await deliver(settings.endpoint, JSON.stringify({ id: attempt.id, ...entry }), reached).finally(() => {
       sending = false;
     });
     lock(false);
     send.disabled = false;
     send.textContent = status === 201 ? texts.send : texts.retry;
     if (status === 201) {
-      draft = { message: "", email: "" };
+      draft = { message: "", email: "", contact: false };
       attempt = { body: "", id: "" };
       form.hidden = true;
       done.hidden = false;
       heading.focus();
     } else {
-      error.textContent = status === 429 ? texts.limited : texts.failed;
+      error.textContent = status === 429 ? texts.limited : status === 401 ? texts.signedOut : texts.failed;
     }
   };
 
@@ -377,7 +405,9 @@ export function open(about: Open = {}): void {
     ),
     h("fieldset", {}, h("legend", {}, texts.topic), ...radios),
     h("label", { class: "field" }, h("span", {}, texts.message), message),
-    h("label", { class: "field" }, h("span", {}, texts.email, " ", h("small", {}, texts.emailHint)), email),
+    signedIn
+      ? h("label", { class: "choice" }, contact, h("span", {}, texts.contact, h("small", {}, texts.contactHint)))
+      : h("label", { class: "field" }, h("span", {}, texts.email, " ", h("small", {}, texts.emailHint)), email),
     ...(boxes.length ? [h("fieldset", {}, h("legend", {}, texts.details), ...boxes)] : []),
     h("section", { class: "preview", "aria-labelledby": "preview" }, h("h3", { id: "preview" }, texts.preview), preview, h("p", {}, texts.privacy)),
     error,
@@ -390,6 +420,7 @@ export function open(about: Open = {}): void {
   );
   message.addEventListener("input", update);
   email.addEventListener("input", update);
+  contact.addEventListener("change", update);
   update();
   box.replaceChildren(form, done);
   if (!box.open) box.showModal();

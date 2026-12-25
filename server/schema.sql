@@ -23,19 +23,23 @@ CREATE TABLE feedback.entries
     context jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(context) = 'object'),
     -- Only if the person wants an answer.
     email text CHECK (char_length(email) <= 254),
+    -- Only if a signed-in person ticked that they may be contacted through their account. Where
+    -- the app keeps accounts in the same database, make this a reference with ON DELETE CASCADE.
+    account text CHECK (char_length(account) <= 200),
     status text NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'read', 'done'))
 );
 
 CREATE INDEX entries_created_at ON feedback.entries (created_at);
 CREATE INDEX entries_app_created_at ON feedback.entries (app, created_at DESC);
+CREATE INDEX entries_account ON feedback.entries (account) WHERE account IS NOT NULL;
 
 -- The endpoint adds entries and deletes expired ones. It cannot read what people wrote.
 GRANT USAGE ON SCHEMA feedback TO feedback_writer;
-GRANT INSERT (id, app, kind, message, page, context, email), SELECT (created_at), DELETE
+GRANT INSERT (id, app, kind, message, page, context, email, account), SELECT (created_at), DELETE
     ON feedback.entries TO feedback_writer;
 
 -- A reading tool lists entries, sets their status and deletes them, also on request:
---   DELETE FROM feedback.entries WHERE lower(email) = lower($1);
+--   DELETE FROM feedback.entries WHERE lower(email) = lower($1) OR account = $2;
 -- It should hide or delete entries older than the endpoint's retention.
 GRANT USAGE ON SCHEMA feedback TO feedback_reader;
 GRANT SELECT, UPDATE (status), DELETE ON feedback.entries TO feedback_reader;

@@ -336,6 +336,53 @@ test.describe("other origin", () => {
   });
 });
 
+test.describe("account", () => {
+  test.skip(!PAGE, "PAGE is not set");
+
+  test("offers a signed-in person the account, and keeps the text when the session is over", async ({ page }) => {
+    const problems = watch(page);
+    await page.goto(`${PAGE}/npm.html`);
+    await page.evaluate(() => document.body.setAttribute("data-signed-in", ""));
+    const bodies: Record<string, unknown>[] = [];
+    await page.route("**/api/feedback", (route) => {
+      bodies.push(route.request().postDataJSON());
+      return route.fulfill({ status: 401, contentType: "application/json", body: '{"error":"signed_out"}' });
+    });
+    await page.getByRole("button", { name: "Something wrong with this paper?" }).click();
+    const dialog = page.getByRole("dialog");
+    const preview = dialog.getByRole("region", { name: "What will be sent" });
+    const message = dialog.getByRole("textbox", { name: "Message" });
+    await expect(dialog.getByRole("textbox", { name: /Email/ })).toHaveCount(0);
+    const tick = dialog.getByRole("checkbox", { name: /You may contact me about this/ });
+    await expect(tick).not.toBeChecked();
+    await tick.check();
+    await expect(preview).toContainText("We use the email address of your account.");
+    await message.fill("Please write back.");
+    await fits(page);
+    await shot(page, "account");
+    await dialog.getByRole("button", { name: "Send" }).click();
+    await expect(dialog.getByRole("alert")).toHaveText(
+      "Not sent: you are no longer signed in. Sign in again, or send without the tick. Your text is still here.",
+    );
+    await expect(message).toHaveValue("Please write back.");
+    // Not repeated, and only the yes: no address, no account.
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0].contact).toBe(true);
+    expect(bodies[0]).not.toHaveProperty("email");
+
+    await page.unroute("**/api/feedback");
+    const sent = await intercept(page);
+    await tick.uncheck();
+    await expect(preview).not.toContainText("your account");
+    await dialog.getByRole("button", { name: "Try again" }).click();
+    await expect(dialog.getByRole("heading", { name: /Thanks/ })).toBeFocused();
+    expect(sent()).not.toHaveProperty("contact");
+    expect(sent()).not.toHaveProperty("email");
+    expect(sent().id).not.toBe(bodies[0].id);
+    expect(unexpected(page, problems).filter((text) => !text.includes("Failed to load resource"))).toEqual([]);
+  });
+});
+
 test.describe("docker compose example", () => {
   test.skip(!COMPOSE, "COMPOSE is not set");
 

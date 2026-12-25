@@ -182,6 +182,10 @@ BIG = "x" * (40 * 1024)
         (ENTRY | {"context": {"": "v"}}, 400, "context"),
         (ENTRY | {"context": ["a"]}, 400, "context"),
         (ENTRY | {"ip": "1.2.3.4"}, 400, "body"),
+        (ENTRY | {"account": "someone-else"}, 400, "body"),
+        # This host checks no accounts.
+        (ENTRY | {"contact": True}, 400, "contact"),
+        (ENTRY | {"contact": "yes"}, 400, "contact"),
         (ENTRY | {"id": "1"}, 400, "id"),
         (ENTRY | {"id": "6F9619FF-8B86-D011-B42D-00C04FC964FF"}, 400, "id"),
         (["not", "an", "object"], 400, "body"),
@@ -215,6 +219,42 @@ async def test_refuses_broken_bodies(
     )
     assert response.status_code == status
     assert await rows(clean) == []
+
+
+async def test_links_the_account_only_for_a_person_who_ticks_it(
+    serve: Serve, clean: AsyncEngine
+) -> None:
+    asked: list[str] = []
+
+    async def account(request: Request) -> str | None:
+        session = request.headers.get("cookie", "")
+        asked.append(session)
+        if session == "broken":
+            raise RuntimeError
+        return "account-7" if session == "valid" else None
+
+    client = await serve(client=anyone, account=account)
+
+    async def send(entry: dict[str, Any], cookie: str = "valid") -> tuple[int, object]:
+        response = await client.post("/api/feedback", json=entry, headers={"Cookie": cookie})
+        return response.status_code, response.json()
+
+    ticked = ENTRY | {"id": str(uuid4()), "contact": True}
+    for _ in range(2):
+        assert await send(ticked) == (201, {"id": ticked["id"]})
+    assert (await send(ENTRY | {"message": "not ticked"}))[0] == 201
+    assert await send(ENTRY | {"message": "over", "contact": True}, "ended") == (
+        401,
+        {"error": "signed_out"},
+    )
+    assert (await send(ENTRY | {"message": "broken", "contact": True}, "broken"))[0] == 503
+    both = ENTRY | {"contact": True, "email": "ada@example.org"}
+    assert await send(both) == (400, {"error": "contact"})
+    assert asked == ["valid", "valid", "ended", "broken"]
+    assert [(row["message"], row["account"]) for row in await rows(clean)] == [
+        (ENTRY["message"], "account-7"),
+        ("not ticked", None),
+    ]
 
 
 async def test_counts_streamed_bytes_without_a_length(serve: Serve) -> None:

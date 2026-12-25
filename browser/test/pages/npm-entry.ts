@@ -5,6 +5,8 @@ init({
   app: "demo",
   button: false,
   kinds: { data: "Wrong paper data", general: "General" },
+  // A test signs in by setting this.
+  account: () => document.body.hasAttribute("data-signed-in"),
 });
 document.getElementById("report")!.addEventListener("click", () =>
   open({ kind: "data", context: { "Paper ID": "42" }, details: { search: "graph networks" } }),

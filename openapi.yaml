@@ -24,6 +24,10 @@ paths:
         Needs an Origin header that matches the request's Host, or one of the listed origins.
         Listed origins get CORS headers; no credentials are used.
 
+        `contact: true` is the one exception: the page sends its cookies, and the server asks the
+        host app for the signed-in account and stores its ID. That works only for pages on the
+        endpoint's own host. Without `contact`, no cookie is read.
+
         201 comes only once the entry is committed. Send the same `id` again after a lost answer
         or a 429, 502, 503 or 504: it is stored once, and every repeat gets the same 201, whether
         the entry was stored now, before, or by somebody else.
@@ -48,6 +52,11 @@ paths:
                 properties:
                   id: { type: string, format: uuid }
         "400": { $ref: "#/components/responses/Error" }
+        "401":
+          description: "`signed_out`: `contact` was sent, but the session is over. Nothing was stored."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "408": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
@@ -99,6 +108,10 @@ components:
           maxLength: 254
           description: Empty, or an address for an answer, without characters that add recipients or headers to a mailto link (? & , ; : < > ( ) [ ] \ " /).
           default: ""
+        contact:
+          type: boolean
+          description: The signed-in person may be contacted through their account, which the server finds from the session. Not together with `email`, and refused where the server checks no accounts.
+          default: false
     Error:
       type: object
       required: [error]
@@ -107,7 +120,7 @@ components:
           type: string
           description: |
             origin, rate_limited, content_type, timeout, too_large, body, busy, unavailable,
-            or the name of the field that is wrong.
+            signed_out, or the name of the field that is wrong.
   responses:
     Error:
       description: Refused.

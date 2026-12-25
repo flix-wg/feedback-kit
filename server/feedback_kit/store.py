@@ -20,6 +20,8 @@ class Entry:
     page: str = ""
     context: dict[str, str] = field(default_factory=dict[str, str])
     email: str | None = None
+    # Only if the person ticked that they may be contacted through their account.
+    account: str | None = None
     # Made by the sender, so a repeat after a lost answer is stored once.
     id: UUID = field(default_factory=uuid4)
 
@@ -33,8 +35,8 @@ _PURGE = text(
     " (SELECT min(created_at) FROM feedback.entries) + interval '1 hour')"
 )
 _INSERT = text(
-    "INSERT INTO feedback.entries (id, app, kind, message, page, context, email)"
-    " VALUES (:id, :app, :kind, :message, :page, CAST(:context AS jsonb), :email)"
+    "INSERT INTO feedback.entries (id, app, kind, message, page, context, email, account)"
+    " VALUES (:id, :app, :kind, :message, :page, CAST(:context AS jsonb), :email, :account)"
     # Without a conflict target, which would need SELECT on id. The ID is the only unique column.
     " ON CONFLICT DO NOTHING"
 )
@@ -68,6 +70,7 @@ class Store:
                     "page": entry.page,
                     "context": json.dumps(entry.context, ensure_ascii=False),
                     "email": entry.email,
+                    "account": entry.account,
                 },
             )
         return result.rowcount == 1

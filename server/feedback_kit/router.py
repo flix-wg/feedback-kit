@@ -6,7 +6,7 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable, Collection, Hashable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.resources import files
 from ipaddress import IPv6Address, IPv6Network, ip_address
 from typing import cast
@@ -34,6 +34,7 @@ SLOTS = 1
 WAITING = 10
 WAIT_SECONDS = 3
 STORE_SECONDS = 5
+ACCOUNT_SECONDS = 10
 NOTIFY_SECONDS = 10
 
 APP = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
@@ -45,7 +46,7 @@ ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 # Lone surrogates cannot be stored as UTF-8, NUL not at all.
 LINE_BREAKING = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]")
 TEXT_BREAKING = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]")
-FIELDS = {"id", "app", "kind", "message", "page", "context", "email"}
+FIELDS = {"id", "app", "kind", "message", "page", "context", "email", "contact"}
 
 
 @dataclass(frozen=True)
@@ -88,8 +89,9 @@ def _line(value: object, most: int, *, empty: bool = True) -> str | None:
     return value
 
 
-def _parse(data: object, apps: Collection[str]) -> Entry | str:
-    """Return the entry, or the name of the first field that is wrong."""
+def _parse(data: object, apps: Collection[str], accounts: bool) -> tuple[Entry, bool] | str:
+    """Return the entry and whether the person may be contacted through their account, or the name
+    of the first field that is wrong."""
     if not isinstance(data, dict) or not set(cast(dict[str, object], data)) <= FIELDS:
         return "body"
     fields = cast(dict[str, object], data)
@@ -129,12 +131,16 @@ def _parse(data: object, apps: Collection[str]) -> Entry | str:
     email = _line(fields.get("email", ""), EMAIL_CHARS)
     if email is None or (email and not EMAIL.fullmatch(email)):
         return "email"
+    # Either an address or the account, and the account only where the host can check it.
+    contact = fields.get("contact", False)
+    if not isinstance(contact, bool) or (contact and (email or not accounts)):
+        return "contact"
     id = fields.get("id")
     if id is None:
-        return Entry(app, kind, message, page, context, email or None)
+        return Entry(app, kind, message, page, context, email or None), contact
     if not isinstance(id, str) or not ID.fullmatch(id):
         return "id"
-    return Entry(app, kind, message, page, context, email or None, UUID(id))
+    return Entry(app, kind, message, page, context, email or None, id=UUID(id)), contact
 
 
 async def _read(request: Request) -> bytes | None:
@@ -168,12 +174,15 @@ def router(
     client: Callable[[Request], Hashable] = peer,
     per_day: int = 1000,
     notify: Callable[[Notice], Awaitable[None]] | None = None,
+    account: Callable[[Request], Awaitable[str | None]] | None = None,
 ) -> APIRouter:
     """Mount with a prefix, such as /api/feedback.
 
     origins: pages on other origins that may send. Pages on the endpoint's own host always may.
     client: the visitor's address, for limits only. Behind a proxy, take it from what the proxy
     sets, never from a header a browser can forge.
+    account: the signed-in visitor's account, or None if their session is over. Called only for a
+    person who ticks that they may be contacted through it, which is refused without this.
     """
     apps = frozenset(apps)
     origins = frozenset(origins)
@@ -260,11 +269,24 @@ def router(
             data: object = json.loads(body)
         except (ValueError, RecursionError):
             return _answer(400, "body", cors)
-        entry = _parse(data, apps)
-        if isinstance(entry, str):
-            return _answer(400, entry, cors)
+        parsed = _parse(data, apps, account is not None)
+        if isinstance(parsed, str):
+            return _answer(400, parsed, cors)
+        entry, contact = parsed
         if wait := limits.app(entry.app):
             return _answer(429, "rate_limited", cors, retry_after=wait)
+        if contact and account:
+            # Before the database slot, so a slow check never holds it.
+            try:
+                async with asyncio.timeout(ACCOUNT_SECONDS):
+                    found = await account(request)
+            except Exception as error:
+                log.warning("feedback account not checked: %s", type(error).__name__)
+                limits.refund(visitor, entry.app)
+                return _answer(503, "unavailable", cors, retry_after=WAIT_SECONDS)
+            if found is None:
+                return _answer(401, "signed_out", cors)
+            entry = replace(entry, account=found)
         if waiting >= WAITING:
             return _answer(503, "busy", cors, retry_after=WAIT_SECONDS)
         waiting += 1

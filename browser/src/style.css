@@ -150,6 +150,9 @@ small {
   color: var(--_muted);
   font-weight: 400;
 }
+.choice small {
+  display: block;
+}
 textarea,
 input[type="email"] {
   width: 100%;
