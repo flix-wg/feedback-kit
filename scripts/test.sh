@@ -16,8 +16,8 @@ printf 'widget.js: %s bytes, %s gzip, %s brotli\n' "$(wc -c < browser/dist/widge
   "$(gzip -9c browser/dist/widget.js | wc -c | tr -d ' ')" \
   "$(docker run --rm --memory 256m "${CACHE[@]}" -v "$ROOT/browser/dist":/d "$PY_IMAGE" sh -c 'pip install -q --root-user-action=ignore brotli 2>/dev/null; python -c "import brotli,sys;print(len(brotli.compress(open(\"/d/widget.js\",\"rb\").read())))"')"
 cp browser/dist/widget.js server/feedback_kit/widget.js
-echo "React example builds against the package:"
-node_run examples/react "npm install --no-audit --no-fund --no-package-lock >/dev/null && npm run build 2>&1 | grep -E 'built in|error'"
+echo "React example: Vite builds the packed package, and keeps the widget:"
+node_run examples/react "npm ci --no-audit --no-fund >/dev/null && npm install --no-save --no-audit --no-fund ../../dist/feedback-kit-0.1.0.tgz >/dev/null && npm run build 2>&1 | grep -E 'built in|error' && grep -lq data-feedback-kit dist/assets/*.js"
 
 step "server: lint, types, tests against Postgres, wheel"
 py_run "uv sync -q --locked && uv run ruff check . ../examples/fastapi && uv run ruff format --check . ../examples/fastapi && uv run pyright && uv run pytest -q && uv build -q --wheel --out-dir ../dist" 2>&1 | grep -v 'notice\]'

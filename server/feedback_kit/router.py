@@ -186,7 +186,8 @@ def router(
     limits = Limits(per_day)
     slots = asyncio.Semaphore(SLOTS)
     waiting = 0
-    widget = _widget()
+    # Read when first asked for, so a host that bundles the widget itself never needs the file.
+    widget: list[tuple[bytes, str] | None] = []
     api = APIRouter()
 
     def allowed(request: Request) -> tuple[bool, dict[str, str]]:
@@ -207,9 +208,11 @@ def router(
 
     @api.get("/widget.js", include_in_schema=False)
     async def script(request: Request) -> Response:  # pyright: ignore[reportUnusedFunction]
-        if widget is None:
+        if not widget:
+            widget.append(_widget())
+        if widget[0] is None:
             return Response(status_code=404)
-        source, etag = widget
+        source, etag = widget[0]
         headers = {
             "ETag": etag,
             "Cache-Control": "public, max-age=300",

@@ -3,6 +3,7 @@ import json
 import logging
 import time
 from collections.abc import Hashable
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -100,6 +101,23 @@ async def test_serves_the_widget(serve: Serve) -> None:
         "/api/feedback/widget.js", headers={"If-None-Match": response.headers["etag"]}
     )
     assert again.status_code == 304 and not again.content
+
+
+async def test_works_without_the_built_widget(
+    serve: Serve, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def missing(_: str) -> Path:
+        return Path("/nonexistent")
+
+    monkeypatch.setattr("feedback_kit.router.files", missing)
+    client = await serve()
+    sent = await client.post(
+        "/api/feedback", json={"app": "demo", "kind": "general", "message": "No widget"}
+    )
+    assert sent.status_code == 201
+    assert "widget.js is missing" not in caplog.text
+    assert (await client.get("/api/feedback/widget.js")).status_code == 404
+    assert "widget.js is missing" in caplog.text
 
 
 @pytest.mark.parametrize("origin", [None, "https://evil.example", "null"])
