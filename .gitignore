@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.egg-info/
+server/feedback_kit/widget.js
+browser/test-results/
+browser/playwright-report/
+.ruff_cache/
+.pytest_cache/

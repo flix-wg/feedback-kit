@@ -1,0 +1,51 @@
+[project]
+name = "feedback-kit"
+version = "0.1.0"
+description = "A small feedback form whose entries stay in the app's own Postgres database"
+requires-python = ">=3.12"
+dependencies = ["fastapi>=0.115", "sqlalchemy[asyncio]>=2.0.30,<3"]
+
+[project.optional-dependencies]
+serve = ["asyncpg>=0.30,<1", "uvicorn>=0.30,<1"]
+
+[dependency-groups]
+dev = [
+    "asyncpg>=0.30,<1",
+    "httpx>=0.28,<1",
+    "pyright>=1.1.400,<1.2",
+    "pytest>=8,<10",
+    "pytest-asyncio>=1,<2",
+    "ruff>=0.12,<1",
+    "uvicorn>=0.30,<1",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["feedback_kit"]
+# Built from browser/ by scripts/build.sh, so not in git.
+artifacts = ["feedback_kit/widget.js"]
+
+[tool.hatch.build.targets.sdist]
+include = ["feedback_kit", "schema.sql"]
+artifacts = ["feedback_kit/widget.js"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC", "S"]
+ignore = ["S101"]
+per-file-ignores = { "tests/*" = ["S", "ASYNC110"] }
+
+[tool.pyright]
+typeCheckingMode = "strict"
+include = ["feedback_kit", "tests", "../examples/fastapi"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+testpaths = ["tests"]

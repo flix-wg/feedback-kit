@@ -1,0 +1,299 @@
+import asyncio
+import json
+import time
+from collections.abc import Hashable
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from fastapi import Request
+from sqlalchemy import text
+from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+
+from feedback_kit import Notice
+from tests.conftest import ADMIN_URL, Serve, engine_as
+
+ENTRY = {"app": "demo", "kind": "general", "message": "The search is slow", "page": "/papers"}
+
+
+def anyone(_: Request) -> Hashable:
+    return uuid4()
+
+
+async def rows(admin: AsyncEngine) -> list[dict[str, Any]]:
+    async with admin.connect() as connection:
+        result = await connection.execute(
+            text("SELECT * FROM feedback.entries ORDER BY created_at")
+        )
+        return [dict(row) for row in result.mappings()]
+
+
+async def test_stores_what_the_form_showed(serve: Serve, clean: AsyncEngine) -> None:
+    client = await serve()
+    entry = ENTRY | {
+        "page": "/papers/42?q=private#top",
+        "context": {"Paper ID": "42", "search": "graph\nneural"},
+        "email": " ada@example.org ",
+    }
+    response = await client.post("/api/feedback", json=entry)
+    assert response.status_code == 201
+    [row] = await rows(clean)
+    assert str(row["id"]) == response.json()["id"]
+    assert row["page"] == "/papers/42"
+    assert row["context"] == {"Paper ID": "42", "search": "graph\nneural"}
+    assert (row["app"], row["kind"], row["email"], row["status"]) == (
+        "demo",
+        "general",
+        "ada@example.org",
+        "new",
+    )
+    assert "access-control-allow-origin" not in response.headers
+
+
+async def test_stores_no_email_when_none_is_given(serve: Serve, clean: AsyncEngine) -> None:
+    client = await serve()
+    assert (await client.post("/api/feedback", json=ENTRY | {"email": ""})).status_code == 201
+    [row] = await rows(clean)
+    assert row["email"] is None and row["context"] == {}
+
+
+async def test_serves_the_widget(serve: Serve) -> None:
+    client = await serve()
+    response = await client.get("/api/feedback/widget.js")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/javascript")
+    again = await client.get(
+        "/api/feedback/widget.js", headers={"If-None-Match": response.headers["etag"]}
+    )
+    assert again.status_code == 304 and not again.content
+
+
+@pytest.mark.parametrize("origin", [None, "https://evil.example", "null"])
+async def test_refuses_other_origins(serve: Serve, clean: AsyncEngine, origin: str | None) -> None:
+    client = await serve(origins={"https://app.example"})
+    headers = {"Origin": origin} if origin else {}
+    if origin is None:
+        del client.headers["Origin"]
+    response = await client.post("/api/feedback", json=ENTRY, headers=headers)
+    assert response.status_code == 403
+    assert "access-control-allow-origin" not in response.headers
+    preflight = await client.options("/api/feedback", headers=headers)
+    assert preflight.status_code == 403
+    assert await rows(clean) == []
+
+
+async def test_lets_listed_origins_send_across(serve: Serve) -> None:
+    client = await serve(origins={"https://app.example"})
+    headers = {"Origin": "https://app.example"}
+    preflight = await client.options(
+        "/api/feedback",
+        headers=headers | {"Access-Control-Request-Method": "POST"},
+    )
+    assert preflight.status_code == 204
+    assert preflight.headers["access-control-allow-origin"] == "https://app.example"
+    assert preflight.headers["access-control-allow-headers"] == "Content-Type"
+    assert "access-control-allow-credentials" not in preflight.headers
+    response = await client.post("/api/feedback", json=ENTRY, headers=headers)
+    assert response.status_code == 201
+    assert response.headers["access-control-allow-origin"] == "https://app.example"
+
+
+async def test_needs_no_preflight_from_its_own_host(serve: Serve) -> None:
+    client = await serve()
+    assert (await client.options("/api/feedback")).status_code == 403
+
+
+BIG = "x" * (40 * 1024)
+
+
+@pytest.mark.parametrize(
+    ("body", "status", "error"),
+    [
+        (ENTRY | {"app": "other"}, 400, "app"),
+        (ENTRY | {"app": ["demo"]}, 400, "app"),
+        (ENTRY | {"kind": "Bad Kind"}, 400, "kind"),
+        (ENTRY | {"message": "   \n "}, 400, "message"),
+        (ENTRY | {"message": "x" * 4001}, 400, "message"),
+        (ENTRY | {"message": "nul \x00 byte"}, 400, "message"),
+        (ENTRY | {"page": "https://elsewhere.example/"}, 400, "page"),
+        (ENTRY | {"email": "ada@example.org\r\nBcc: x@y.z"}, 400, "email"),
+        (ENTRY | {"email": "no-at-sign"}, 400, "email"),
+        (ENTRY | {"context": {str(n): "v" for n in range(11)}}, 400, "context"),
+        (ENTRY | {"context": {"paper": 42}}, 400, "context"),
+        (ENTRY | {"context": {"": "v"}}, 400, "context"),
+        (ENTRY | {"context": ["a"]}, 400, "context"),
+        (ENTRY | {"ip": "1.2.3.4"}, 400, "body"),
+        (["not", "an", "object"], 400, "body"),
+    ],
+)
+async def test_refuses_odd_input(
+    serve: Serve, clean: AsyncEngine, body: object, status: int, error: str
+) -> None:
+    client = await serve(client=anyone)
+    response = await client.post("/api/feedback", json=body)
+    assert (response.status_code, response.json()) == (status, {"error": error})
+    assert await rows(clean) == []
+
+
+@pytest.mark.parametrize(
+    ("content", "content_type", "status"),
+    [
+        (b'{"app": "demo", "message": "\\ud800"}', "application/json", 400),
+        (b"[" * 20_000, "application/json", 400),
+        (b"{not json", "application/json", 400),
+        (json.dumps(ENTRY).encode(), "text/plain", 415),
+        (json.dumps(ENTRY | {"message": BIG}).encode(), "application/json", 413),
+    ],
+)
+async def test_refuses_broken_bodies(
+    serve: Serve, clean: AsyncEngine, content: bytes, content_type: str, status: int
+) -> None:
+    client = await serve(client=anyone)
+    response = await client.post(
+        "/api/feedback", content=content, headers={"Content-Type": content_type}
+    )
+    assert response.status_code == status
+    assert await rows(clean) == []
+
+
+async def test_counts_streamed_bytes_without_a_length(serve: Serve) -> None:
+    client = await serve(client=anyone)
+
+    async def chunks():
+        for _ in range(64):
+            yield b" " * 1024
+
+    response = await client.post(
+        "/api/feedback", content=chunks(), headers={"Content-Type": "application/json"}
+    )
+    assert response.status_code == 413
+
+
+async def test_limits_each_visitor(serve: Serve) -> None:
+    client = await serve()
+    forged = {"X-Forwarded-For": "203.0.113.9", "X-Real-IP": "203.0.113.9"}
+    codes = [(await client.post("/api/feedback", json=ENTRY)).status_code for _ in range(5)]
+    assert codes == [201] * 5
+    refused = await client.post("/api/feedback", json=ENTRY, headers=forged)
+    assert refused.status_code == 429
+    assert 0 < int(refused.headers["retry-after"]) <= 360
+
+
+async def test_takes_the_visitor_from_the_host(serve: Serve) -> None:
+    def from_proxy(request: Request) -> Hashable:
+        return request.headers["x-test-client"]
+
+    client = await serve(client=from_proxy)
+    for _ in range(5):
+        await client.post("/api/feedback", json=ENTRY, headers={"x-test-client": "a"})
+    a = await client.post("/api/feedback", json=ENTRY, headers={"x-test-client": "a"})
+    b = await client.post("/api/feedback", json=ENTRY, headers={"x-test-client": "b"})
+    assert (a.status_code, b.status_code) == (429, 201)
+
+
+async def test_limits_each_app_per_day(serve: Serve) -> None:
+    client = await serve(client=anyone, per_day=2)
+    codes = [(await client.post("/api/feedback", json=ENTRY)).status_code for _ in range(3)]
+    assert codes == [201, 201, 429]
+
+
+async def test_a_locked_table_holds_one_connection_and_never_the_host(
+    serve: Serve, clean: AsyncEngine
+) -> None:
+    client = await serve(client=anyone)
+    locker = create_async_engine(ADMIN_URL)
+    async with locker.connect() as lock:
+        transaction = await lock.begin()
+        await lock.execute(text("LOCK TABLE feedback.entries IN ACCESS EXCLUSIVE MODE"))
+        started = time.monotonic()
+        sends = [asyncio.create_task(client.post("/api/feedback", json=ENTRY)) for _ in range(15)]
+        await asyncio.sleep(0.5)
+        ping = await client.get("/api/ping")
+        assert ping.status_code == 200 and time.monotonic() - started < 2
+        async with engine_as("reader").connect() as watch:
+            held = await watch.execute(
+                text("SELECT count(*) FROM pg_stat_activity WHERE usename = 'writer'")
+            )
+            assert held.scalar_one() <= 2
+        codes = sorted([(await send).status_code for send in sends])
+        await transaction.rollback()
+    await locker.dispose()
+    assert set(codes) == {503}
+    assert time.monotonic() - started < 15
+    assert (await client.post("/api/feedback", json=ENTRY)).status_code == 201
+
+
+async def test_keeps_content_out_of_logs_and_answers(
+    serve: Serve, clean: AsyncEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with clean.connect() as connection:
+        await connection.execute(
+            text(
+                "ALTER TABLE feedback.entries"
+                " ADD CONSTRAINT no_secret CHECK (message <> 'secret 7')"
+            )
+        )
+    try:
+        client = await serve()
+        response = await client.post("/api/feedback", json=ENTRY | {"message": "secret 7"})
+    finally:
+        async with clean.connect() as connection:
+            await connection.execute(text("ALTER TABLE feedback.entries DROP CONSTRAINT no_secret"))
+    assert response.status_code == 503
+    assert "secret" not in response.text
+    assert "secret" not in caplog.text
+    assert "feedback not stored: IntegrityError" in caplog.text
+
+
+async def test_deletes_expired_entries(serve: Serve, clean: AsyncEngine) -> None:
+    async with clean.connect() as connection:
+        await connection.execute(
+            text(
+                "INSERT INTO feedback.entries (id, app, kind, message, created_at) VALUES"
+                " (gen_random_uuid(), 'demo', 'general', 'old', now() - interval '31 days'),"
+                " (gen_random_uuid(), 'demo', 'general', 'recent', now() - interval '29 days')"
+            )
+        )
+    client = await serve(retention_days=30)
+    assert (await client.post("/api/feedback", json=ENTRY)).status_code == 201
+    assert [row["message"] for row in await rows(clean)] == ["recent", ENTRY["message"]]
+
+
+async def test_notifies_without_content(serve: Serve, caplog: pytest.LogCaptureFixture) -> None:
+    notices: list[Notice] = []
+
+    async def notify(notice: Notice) -> None:
+        notices.append(notice)
+        raise RuntimeError(ENTRY["message"])
+
+    client = await serve(notify=notify)
+    response = await client.post("/api/feedback", json=ENTRY)
+    await asyncio.sleep(0.1)
+    assert [(str(n.id), n.app, n.kind) for n in notices] == [
+        (response.json()["id"], "demo", "general")
+    ]
+    assert "feedback notification failed: RuntimeError" in caplog.text
+    assert ENTRY["message"] not in caplog.text
+
+
+async def test_the_writer_cannot_read_what_people_wrote(serve: Serve) -> None:
+    client = await serve()
+    await client.post("/api/feedback", json=ENTRY)
+    async with engine_as("writer").connect() as connection:
+        with pytest.raises(ProgrammingError, match="permission denied"):
+            await connection.execute(text("SELECT message FROM feedback.entries"))
+
+
+async def test_the_reader_sets_status_and_deletes(serve: Serve, clean: AsyncEngine) -> None:
+    client = await serve()
+    await client.post("/api/feedback", json=ENTRY | {"email": "ada@example.org"})
+    async with engine_as("reader").begin() as connection:
+        await connection.execute(text("UPDATE feedback.entries SET status = 'done'"))
+        with pytest.raises(ProgrammingError, match="permission denied"):
+            async with connection.begin_nested():
+                await connection.execute(text("UPDATE feedback.entries SET message = 'x'"))
+        await connection.execute(
+            text("DELETE FROM feedback.entries WHERE lower(email) = lower('ADA@example.org')")
+        )
+    assert await rows(clean) == []

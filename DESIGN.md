@@ -46,17 +46,18 @@ A public CDN such as jsDelivr works too once the package is published, with an i
 
 ## What is stored
 
-Only what the person sees in the form before sending: app, kind, message, page path without its query, context fields the app passes (shown in the form), email if they want an answer, and extra details that the app offers and the person ticks, such as the search text. Plus an ID, the time and a status.
+Only what the person sees in the form before sending: app, kind, message, page path without its query, email if they want an answer, and context. Context holds the fields the app passes, which the form always shows, and the details the app offers and the person ticks, such as the search text. Both are label and text, so they share one `context` column. Plus an ID, the time and a status.
 
 Never stored or logged: IP address, browser string, referrer, cookies, account ID. The IP address is used in memory only, for the rate limit.
 
 ## Rules
 
 - **Truth:** "sent" appears only after the server has stored the entry. If sending fails, the text stays.
-- **Limits:** request size, field lengths, number of context fields, sends per visitor and per app and day. The host app can plug in its own limiter.
-- **Origins:** only the listed ones. No cookies are needed or sent.
-- **Retention:** 12 months by default, can be changed. Expired entries are deleted at start and on each new entry. No scheduler needed.
-- **Notification:** a callback, a log line or a webhook, always without content.
+- **Limits:** request size, field lengths, number of context fields, sends per visitor and per app and day, and one database write at a time, so a slow database never takes more than one of the host's connections. The limits live in the memory of one process. The host app can add its own limiter as a FastAPI dependency of the router.
+- **Origins:** pages on the endpoint's own host, and the listed origins of other sites. No cookies are needed or sent.
+- **Visitor address:** the host passes a function that finds it, for example from the header its own proxy sets. The default takes the direct peer, never a header a browser could forge.
+- **Retention:** 12 months by default, can be changed. Expired entries are deleted with each new entry; the container also deletes them at start, and a host can call `store.purge()`. No scheduler needed.
+- **Notification:** a log line for each entry, and a callback for anything else, such as a webhook. Both get the ID, app and kind, never the content.
 - **Storage:** Postgres, in its own schema `feedback`, with one plain SQL file, so the app's own migration tool can run it. The file documents two sets of rights: one for the endpoint (insert, delete expired), one for a tool that reads, sets the status and deletes entries on request.
 
 ## Look
