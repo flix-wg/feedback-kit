@@ -62,8 +62,8 @@ def peer(request: Request) -> Hashable:
         address = ip_address(host)
     except ValueError:
         return host
-    if isinstance(address, IPv6Address) and not address.ipv4_mapped:
-        return IPv6Network((address, 64), strict=False)
+    if isinstance(address, IPv6Address):
+        return address.ipv4_mapped or IPv6Network((int(address), 64), strict=False)
     return address
 
 

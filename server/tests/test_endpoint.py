@@ -11,10 +11,24 @@ from sqlalchemy import text
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from feedback_kit import Notice
+from feedback_kit import Notice, peer
 from tests.conftest import ADMIN_URL, Serve, engine_as
 
 ENTRY = {"app": "demo", "kind": "general", "message": "The search is slow", "page": "/papers"}
+
+
+@pytest.mark.parametrize(
+    ("host", "key"),
+    [
+        ("203.0.113.9", "203.0.113.9"),
+        ("::ffff:203.0.113.9", "203.0.113.9"),
+        ("2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64"),
+        ("fe80::1%eth0", "fe80::/64"),
+    ],
+)
+def test_groups_a_visitor_by_subscriber(host: str, key: str) -> None:
+    request = Request({"type": "http", "client": (host, 1234), "headers": []})
+    assert str(peer(request)) == key
 
 
 def anyone(_: Request) -> Hashable:
