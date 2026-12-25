@@ -166,7 +166,9 @@ async function deliver(endpoint: string, body: string): Promise<number> {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "omit",
-        referrerPolicy: "no-referrer",
+        // Under no-referrer, browsers send Origin: null with a same-origin POST, which is refused.
+        // This sends only the origin, never the page's path or query.
+        referrerPolicy: "strict-origin",
         signal: AbortSignal.timeout(SEND_MS),
         body,
       });

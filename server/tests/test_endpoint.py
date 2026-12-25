@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import sys
 import time
 from collections.abc import Hashable
 from pathlib import Path
@@ -109,7 +110,8 @@ async def test_works_without_the_built_widget(
     def missing(_: str) -> Path:
         return Path("/nonexistent")
 
-    monkeypatch.setattr("feedback_kit.router.files", missing)
+    # By object: the package exports a function of the same name as the module.
+    monkeypatch.setattr(sys.modules["feedback_kit.router"], "files", missing)
     client = await serve()
     sent = await client.post(
         "/api/feedback", json={"app": "demo", "kind": "general", "message": "No widget"}

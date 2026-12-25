@@ -60,7 +60,9 @@ async function intercept(page: Page, status = 201): Promise<() => Record<string,
   let sent: Record<string, unknown> = {};
   await page.route("**/api/feedback", async (route: Route) => {
     const headers = route.request().headers();
-    sent = { ...route.request().postDataJSON(), cookie: headers.cookie, referer: headers.referer };
+    // At most the origin, never the page's path or query.
+    const referer = headers.referer === new URL(route.request().url()).origin + "/" ? undefined : headers.referer;
+    sent = { ...route.request().postDataJSON(), cookie: headers.cookie, referer };
     await route.fulfill({ status, contentType: "application/json", body: status === 201 ? '{"id":"x"}' : '{"error":"x"}' });
   });
   return () => sent;
@@ -90,8 +92,9 @@ test.describe("same origin", () => {
     await fits(page);
     await shot(page, "form");
 
-    // Real sends only from Chromium, since the visitor limit is 5.
-    if (test.info().project.use.browserName !== "chromium") await intercept(page);
+    // Real sends from each engine, four in all, since the visitor limit is 5.
+    const real = ["chromium-light-1280", "chromium-dark-320", "firefox-light-320", "webkit-light-320"];
+    if (!real.includes(test.info().project.name)) await intercept(page);
     const stored = committed(page);
     await dialog.getByRole("button", { name: "Send" }).click();
     await stored;
