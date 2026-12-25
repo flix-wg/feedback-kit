@@ -107,6 +107,11 @@ const SEND_MS = 15_000;
 const PAUSES_MS = [1_000, 2_000, 4_000];
 const REPEAT = new Set([0, 429, 502, 503, 504]);
 const PREFIX = "data-feedback-";
+// The server's limits, so the form never sends what it would refuse.
+const PAGE_CHARS = 500;
+const CONTEXT_FIELDS = 10;
+const LABEL_CHARS = 40;
+const VALUE_CHARS = 1000;
 
 type Attrs = Record<string, string | boolean | ((event: Event) => void)>;
 
@@ -134,6 +139,13 @@ let dialog: HTMLDialogElement | undefined;
 let draft = { message: "", email: "" };
 // One ID per entry, kept while the same entry is repeated, so the server stores it once.
 let attempt = { body: "", id: "" };
+// While a send is under way, opening the form shows it as it is.
+let sending = false;
+
+/** Cut by code points, so an emoji is never split in half. */
+function cut(text: string, most: number): string {
+  return Array.from(text).slice(0, most).join("");
+}
 
 function uuid(): string {
   // crypto.randomUUID needs HTTPS; this works on any page.
@@ -201,6 +213,10 @@ function clicked(event: MouseEvent): void {
 
 export function open(about: Open = {}): void {
   if (!options || !dialog) throw new Error("feedback-kit: call init() first");
+  if (sending) {
+    if (!dialog.open) dialog.showModal();
+    return;
+  }
   const settings = options;
   const box = dialog;
   const kinds = Object.entries(settings.kinds ?? texts.kinds);
@@ -208,18 +224,29 @@ export function open(about: Open = {}): void {
   const context = about.context ?? {};
   const details = Object.entries(about.details ?? {});
   const ticked = new Set<string>();
-  const page = location.pathname;
-  // Cut by code points, so an emoji is never split in half.
-  const title = Array.from(document.title.trim()).slice(0, 200).join("");
-  // Sent with every entry under fixed keys, shown with the form's labels.
-  const automatic = (
-    [
-      ["title", texts.pageTitle, title],
-      ["width", texts.width, `${innerWidth} px`],
-      ["language", texts.language, navigator.language],
-      ["version", texts.version, settings.version ?? ""],
-    ] satisfies [string, string, string][]
-  ).filter(([, , value]) => value);
+  const page = cut(location.pathname, PAGE_CHARS);
+  // Sent with every entry under fixed keys, shown with the form's labels, unless the app sets them.
+  const automatic: [string, string, string][] = [
+    ["title", texts.pageTitle, cut(document.title.trim(), 200)],
+    ["width", texts.width, `${innerWidth} px`],
+    ["language", texts.language, navigator.language],
+    ["version", texts.version, settings.version ?? ""],
+  ];
+  /** Key, label and value of what goes into context. The preview shows exactly this. */
+  const sent = (): [string, string, string][] => {
+    const own = Object.entries({ ...context, ...Object.fromEntries(details.filter(([label]) => ticked.has(label))) });
+    const keys = new Set(own.map(([key]) => key));
+    return [
+      ...own.map(([key, value]): [string, string, string] => [key, key, value]),
+      ...automatic.filter(([key]) => !keys.has(key)),
+    ]
+      .filter(([key, , value]) => key.trim() && value)
+      .slice(0, CONTEXT_FIELDS)
+      .map(([key, label, value]) => {
+        const short = cut(key.trim(), LABEL_CHARS);
+        return [short, label === key ? short : label, cut(value, VALUE_CHARS)];
+      });
+  };
 
   const message = h("textarea", { name: "message", required: true, maxlength: "4000", rows: "5" });
   message.value = draft.message;
@@ -235,10 +262,8 @@ export function open(about: Open = {}): void {
       [texts.topic, kinds.find(([value]) => value === kind)![1]],
       [texts.message, message.value.trim() || "—"],
       [texts.page, page],
-      ...automatic.map(([, label, value]): [string, string] => [label, value]),
-      ...Object.entries(context),
       ...(email.value.trim() ? [[texts.email, email.value.trim()] as [string, string]] : []),
-      ...details.filter(([label]) => ticked.has(label)),
+      ...sent().map(([, label, value]): [string, string] => [label, value]),
     ];
     preview.replaceChildren(...rows.flatMap(([name, value]) => [h("dt", {}, name), h("dd", {}, value)]));
   };
@@ -290,6 +315,14 @@ export function open(about: Open = {}): void {
     ),
   );
 
+  // What was sent stays as it was until the answer comes.
+  const lock = (locked: boolean): void => {
+    message.readOnly = email.readOnly = locked;
+    for (const input of form.querySelectorAll<HTMLInputElement>("input[type=radio], input[type=checkbox]")) {
+      input.disabled = locked;
+    }
+  };
+
   const submit = async (event: Event): Promise<void> => {
     event.preventDefault();
     if (send.disabled) return;
@@ -300,23 +333,24 @@ export function open(about: Open = {}): void {
     }
     send.disabled = true;
     send.textContent = texts.sending;
+    lock(true);
     error.textContent = "";
     const entry = {
       app: settings.app,
       kind,
       message: message.value.trim(),
       page,
-      context: {
-        ...Object.fromEntries(automatic.map(([key, , value]) => [key, value])),
-        ...context,
-        ...Object.fromEntries(details.filter(([label]) => ticked.has(label))),
-      },
+      context: Object.fromEntries(sent().map(([key, , value]) => [key, value])),
       email: email.value.trim(),
     };
     const body = JSON.stringify(entry);
     // Changed text is a new entry. The same text again is the same entry, even if it was stored.
     if (body !== attempt.body) attempt = { body, id: uuid() };
-    const status = await deliver(settings.endpoint, JSON.stringify({ id: attempt.id, ...entry }));
+    sending = true;
+    const status = await deliver(settings.endpoint, JSON.stringify({ id: attempt.id, ...entry })).finally(() => {
+      sending = false;
+    });
+    lock(false);
     send.disabled = false;
     send.textContent = status === 201 ? texts.send : texts.retry;
     if (status === 201) {

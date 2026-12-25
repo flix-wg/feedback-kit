@@ -12,7 +12,7 @@
     "./widget.js": "./dist/widget.js"
   },
   "files": ["dist"],
-  "sideEffects": false,
+  "sideEffects": ["./dist/widget.js"],
   "scripts": {
     "build": "rm -rf dist && tsc --noEmit && node build.mjs && tsc --emitDeclarationOnly --outDir dist",
     "test": "playwright test"

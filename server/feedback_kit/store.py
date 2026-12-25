@@ -1,11 +1,15 @@
 """Entries in Postgres, through the host's async engine."""
 
 import json
+import logging
 from dataclasses import dataclass, field
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+
+log = logging.getLogger("feedback_kit")
 
 
 @dataclass(frozen=True)
@@ -22,8 +26,11 @@ class Entry:
 
 # Server-side limits, so a slow or locked table never holds a connection for long.
 _LIMITS = (text("SET LOCAL statement_timeout = '3s'"), text("SET LOCAL lock_timeout = '2s'"))
+# At most the oldest hour of expired entries at a time, so a backlog never takes long.
 _PURGE = text(
-    "DELETE FROM feedback.entries WHERE created_at < now() - make_interval(days => :days)"
+    "DELETE FROM feedback.entries WHERE created_at < LEAST("
+    "now() - make_interval(days => :days),"
+    " (SELECT min(created_at) FROM feedback.entries) + interval '1 hour')"
 )
 _INSERT = text(
     "INSERT INTO feedback.entries (id, app, kind, message, page, context, email)"
@@ -41,9 +48,16 @@ class Store:
         self._days = retention_days
 
     async def add(self, entry: Entry) -> bool:
-        """Store the entry, delete expired ones, commit. False if the ID was stored before."""
+        """Store the entry, delete some expired ones, commit. False if the ID was stored before."""
         async with self._engine.begin() as connection:
-            await self._purge(connection)
+            for limit in _LIMITS:
+                await connection.execute(limit)
+            # A locked or slow purge is given up, never the entry.
+            try:
+                async with connection.begin_nested():
+                    await self._purge(connection)
+            except DBAPIError as error:
+                log.warning("feedback purge failed: %s", type(error).__name__)
             result = await connection.execute(
                 _INSERT,
                 {
@@ -59,11 +73,13 @@ class Store:
         return result.rowcount == 1
 
     async def purge(self) -> None:
-        """Delete expired entries. Adding an entry does this too."""
-        async with self._engine.begin() as connection:
-            await self._purge(connection)
+        """Delete every expired entry, an hour of them per transaction."""
+        while True:
+            async with self._engine.begin() as connection:
+                for limit in _LIMITS:
+                    await connection.execute(limit)
+                if not await self._purge(connection):
+                    return
 
-    async def _purge(self, connection: AsyncConnection) -> None:
-        for limit in _LIMITS:
-            await connection.execute(limit)
-        await connection.execute(_PURGE, {"days": self._days})
+    async def _purge(self, connection: AsyncConnection) -> int:
+        return (await connection.execute(_PURGE, {"days": self._days})).rowcount

@@ -5,10 +5,11 @@ const script = document.currentScript as HTMLScriptElement | null;
 if (!script?.dataset.app) {
   console.error("feedback-kit: load widget.js with a script tag that has data-app");
 } else {
-  const { app, lang, button, version } = script.dataset;
+  const { app, lang, button, version, endpoint } = script.dataset;
   const start = () =>
     init({
-      endpoint: script.src.replace(/\/widget\.js(\?.*)?$/, ""),
+      // Next to the script, unless it comes from elsewhere, such as a CDN.
+      endpoint: endpoint ?? script.src.replace(/\/widget\.js([?#].*)?$/, ""),
       app,
       lang: lang === "de" || lang === "en" ? lang : undefined,
       button: button !== "false",

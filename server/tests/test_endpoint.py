@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from feedback_kit import Notice, peer
+from feedback_kit import Notice, Store, peer
 from tests.conftest import ADMIN_URL, Serve, engine_as
 
 ENTRY = {"app": "demo", "kind": "general", "message": "The search is slow", "page": "/papers"}
@@ -130,6 +130,7 @@ async def test_lets_listed_origins_send_across(serve: Serve) -> None:
     response = await client.post("/api/feedback", json=ENTRY, headers=headers)
     assert response.status_code == 201
     assert response.headers["access-control-allow-origin"] == "https://app.example"
+    assert response.headers["access-control-expose-headers"] == "Retry-After"
 
 
 async def test_needs_no_preflight_from_its_own_host(serve: Serve) -> None:
@@ -150,8 +151,12 @@ BIG = "x" * (40 * 1024)
         (ENTRY | {"message": "x" * 4001}, 400, "message"),
         (ENTRY | {"message": "nul \x00 byte"}, 400, "message"),
         (ENTRY | {"page": "https://elsewhere.example/"}, 400, "page"),
+        (ENTRY | {"page": "//elsewhere.example/login"}, 400, "page"),
+        (ENTRY | {"page": "/\\elsewhere.example"}, 400, "page"),
         (ENTRY | {"email": "ada@example.org\r\nBcc: x@y.z"}, 400, "email"),
         (ENTRY | {"email": "no-at-sign"}, 400, "email"),
+        (ENTRY | {"email": "ada@example.org?bcc=x@y.z"}, 400, "email"),
+        (ENTRY | {"email": "ada@example.org,x@y.z"}, 400, "email"),
         (ENTRY | {"context": {str(n): "v" for n in range(11)}}, 400, "context"),
         (ENTRY | {"context": {"paper": 42}}, 400, "context"),
         (ENTRY | {"context": {"": "v"}}, 400, "context"),
@@ -278,7 +283,52 @@ async def test_keeps_content_out_of_logs_and_answers(
     assert response.status_code == 503
     assert "secret" not in response.text
     assert "secret" not in caplog.text
-    assert "feedback not stored: IntegrityError" in caplog.text
+    assert "feedback not confirmed: IntegrityError" in caplog.text
+
+
+async def test_a_failing_database_spends_no_sends(serve: Serve, clean: AsyncEngine) -> None:
+    async with clean.connect() as connection:
+        await connection.execute(
+            text("ALTER TABLE feedback.entries ADD CONSTRAINT fails CHECK (message <> 'fail')")
+        )
+    try:
+        client = await serve(per_day=3)
+        codes = [
+            (await client.post("/api/feedback", json=ENTRY | {"message": "fail"})).status_code
+            for _ in range(8)
+        ]
+    finally:
+        async with clean.connect() as connection:
+            await connection.execute(text("ALTER TABLE feedback.entries DROP CONSTRAINT fails"))
+    assert codes == [503] * 8
+    assert (await client.post("/api/feedback", json=ENTRY)).status_code == 201
+
+
+async def test_a_locked_expired_entry_never_holds_up_a_new_one(
+    serve: Serve, clean: AsyncEngine
+) -> None:
+    async with clean.connect() as connection:
+        await connection.execute(
+            text(
+                "INSERT INTO feedback.entries (id, app, kind, message, created_at)"
+                " SELECT gen_random_uuid(), 'demo', 'general', 'old', now() - make_interval("
+                "days => 31, hours => n) FROM generate_series(0, 5) AS n"
+            )
+        )
+    locker = create_async_engine(ADMIN_URL)
+    async with locker.connect() as connection:
+        transaction = await connection.begin()
+        await connection.execute(text("SELECT 1 FROM feedback.entries FOR UPDATE"))
+        client = await serve(retention_days=30)
+        started = time.monotonic()
+        assert (await client.post("/api/feedback", json=ENTRY)).status_code == 201
+        assert time.monotonic() - started < 4
+        await transaction.rollback()
+    await locker.dispose()
+    writer = engine_as("writer")
+    await Store(writer, retention_days=30).purge()
+    await writer.dispose()
+    assert [row["message"] for row in await rows(clean)] == [ENTRY["message"]]
 
 
 async def test_deletes_expired_entries(serve: Serve, clean: AsyncEngine) -> None:

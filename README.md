@@ -75,7 +75,8 @@ load the script from its own origin and list your site in `FEEDBACK_ORIGINS`.
 
 The script tag adds a Feedback button. `data-lang="de"` or `"en"` sets the language, otherwise it
 follows `<html lang>`; `data-button="false"` leaves the button out; `data-version` is your app's
-version or build, sent with every entry. Any element can open the form,
+version or build, sent with every entry; `data-endpoint` sets the endpoint when the script is
+served from elsewhere, such as a CDN. Any element can open the form,
 and its other `data-feedback-*` attributes become context that the form shows and sends:
 
 ```html
@@ -95,8 +96,9 @@ open({ kind: "data", context: { "Paper ID": "42" }, details: { Search: query } }
 `context` is always shown and sent. `details` get a checkbox and are sent only if ticked. `texts`
 replaces any text, `lang` picks English or German, `button: false` leaves the button out,
 `version` is sent with every entry. The form also sends, and shows, the page title, the window
-width and the browser's language, as `title`, `width` and `language` in `context`. That leaves
-six of the ten context fields for your own.
+width and the browser's language, as `title`, `width` and `language` in `context`, unless your
+context sets those keys. Your fields come first; the form sends at most ten and cuts long values,
+always as the preview shows them.
 `window.feedbackKit.open` does the same for the script tag.
 
 Colours follow the system's light or dark mode. To match your app, set any of these on `:root`
@@ -113,6 +115,11 @@ status. Never the IP address, browser string, referrer, cookies or account. The 
 - `feedback_writer` adds entries and deletes expired ones. It cannot read them.
 - `feedback_reader` is for your own tool: it reads, sets `status` (`new`, `read`, `done`) and
   deletes, also on request: `DELETE FROM feedback.entries WHERE lower(email) = lower($1)`.
+
+Anyone can send anything the endpoint accepts, not only through the form. In your reading tool,
+show every field as text, never as HTML or Markdown; link `page` only as a path on your own site;
+build a `mailto:` link with `encodeURIComponent`; and in a spreadsheet export, guard cells that
+start with `=`, `+`, `-` or `@`.
 
 Logs and error answers never contain what people wrote: a log line has the ID, app and kind, and a
 database error only its type.
@@ -132,7 +139,9 @@ router(store, apps={"my-app"}, client=lambda request: request.headers.get("cf-co
 ```
 
 For your own limiter, add it as a dependency: `include_router(..., dependencies=[Depends(limit)])`.
-`notify=` takes an async callback for each stored entry, with its ID, app and kind.
+`notify=` takes an async callback for each stored entry, with its ID, app and kind. It runs after
+the answer that stored the entry; if that answer timed out after the commit, the repeat finds the
+entry stored and no callback runs.
 
 ## Content-Security-Policy
 

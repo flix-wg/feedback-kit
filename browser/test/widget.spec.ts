@@ -192,6 +192,58 @@ test.describe("same origin", () => {
     await expect(page.getByRole("textbox", { name: /Email/ })).toBeFocused();
   });
 
+  test("shows a send under way when the form is opened again", async ({ page }) => {
+    await page.goto(SAME);
+    let answer = (): void => {};
+    let requests = 0;
+    await page.route("**/api/feedback", async (route: Route) => {
+      requests++;
+      await new Promise<void>((resolve) => (answer = resolve));
+      await route.fulfill({ status: 201, contentType: "application/json", body: '{"id":"x"}' });
+    });
+    const opener = page.getByRole("button", { name: "Something wrong with this paper?" });
+    await opener.click();
+    const dialog = page.getByRole("dialog");
+    const message = dialog.getByRole("textbox", { name: "Message" });
+    await message.fill("Slow network");
+    await dialog.getByRole("button", { name: "Send" }).click();
+    await expect(dialog.getByRole("button", { name: "Sending…" })).toBeDisabled();
+    await expect(message).not.toBeEditable();
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(dialog).toBeHidden();
+    await opener.click();
+    await expect(dialog.getByRole("button", { name: "Sending…" })).toBeVisible();
+    answer();
+    await expect(dialog.getByRole("heading", { name: /Thanks/ })).toBeFocused();
+    expect(requests).toBe(1);
+  });
+
+  test("sends exactly what the preview shows, within the server's limits", async ({ page }) => {
+    await page.goto(SAME);
+    const sent = await intercept(page);
+    const context = Object.fromEntries(Array.from({ length: 12 }, (_, n) => [`field ${n}`, "x".repeat(1200)]));
+    await page.evaluate(
+      (context) =>
+        (window as unknown as { feedbackKit: { open: (o: object) => void } }).feedbackKit.open({
+          context: { title: "Set by the app", ...context },
+        }),
+      context,
+    );
+    const dialog = page.getByRole("dialog");
+    const preview = dialog.getByRole("region", { name: "What will be sent" });
+    await expect(preview).toContainText("titleSet by the app");
+    await expect(preview).not.toContainText("Page title");
+    await dialog.getByRole("textbox", { name: "Message" }).fill("Long context");
+    const shown = await preview.locator("dd").allTextContents();
+    await dialog.getByRole("button", { name: "Send" }).click();
+    await expect(dialog.getByRole("heading", { name: /Thanks/ })).toBeVisible();
+    const fields = sent().context as Record<string, string>;
+    expect(Object.keys(fields)).toHaveLength(10);
+    expect(fields.title).toBe("Set by the app");
+    expect(Math.max(...Object.values(fields).map((value) => value.length))).toBe(1000);
+    for (const value of Object.values(fields)) expect(shown).toContain(value);
+  });
+
   test("sends a detail only once it is ticked", async ({ page }) => {
     await page.goto(SAME);
     const sent = await intercept(page);

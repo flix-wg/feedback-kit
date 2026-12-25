@@ -62,7 +62,7 @@ Never stored or logged: IP address, browser string, referrer, cookies, account I
 - **Limits:** request size, field lengths, number of context fields, sends per visitor and per app and day, and one database write at a time, so a slow database never takes more than one of the host's connections. The limits live in the memory of one process. The host app can add its own limiter as a FastAPI dependency of the router.
 - **Origins:** pages on the endpoint's own host, and the listed origins of other sites. No cookies are needed or sent.
 - **Visitor address:** the host passes a function that finds it, for example from the header its own proxy sets. The default takes the direct peer, never a header a browser could forge.
-- **Retention:** 12 months by default, can be changed. Expired entries are deleted with each new entry; the container also deletes them at start, and a host can call `store.purge()`. No scheduler needed.
+- **Retention:** 12 months by default, can be changed. Each new entry deletes up to an hour's worth of expired ones, and gives that up rather than the entry if it is slow or locked; the container deletes all of them at start, and a host can call `store.purge()`. No scheduler needed.
 - **Notification:** a log line for each entry, and a callback for anything else, such as a webhook. Both get the ID, app and kind, never the content.
 - **Storage:** Postgres, in its own schema `feedback`, with one plain SQL file, so the app's own migration tool can run it. The file documents two sets of rights: one for the endpoint (insert, delete expired), one for a tool that reads, sets the status and deletes entries on request.
 

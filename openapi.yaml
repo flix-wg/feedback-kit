@@ -86,7 +86,7 @@ components:
         page:
           type: string
           maxLength: 500
-          description: A path starting with /. The server drops any query or fragment.
+          description: A path on the app's own site, starting with / but not //, without backslashes. The server drops any query or fragment.
           default: ""
         context:
           type: object
@@ -97,7 +97,7 @@ components:
         email:
           type: string
           maxLength: 254
-          description: Empty, or an address for an answer.
+          description: Empty, or an address for an answer, without characters that add recipients or headers to a mailto link (? & , ; : < > ( ) [ ] \ " /).
           default: ""
     Error:
       type: object

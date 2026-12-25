@@ -39,7 +39,8 @@ NOTIFY_SECONDS = 10
 APP = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 KIND = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 ORIGIN = re.compile(r"https?://[^/?#@\s]+")
-EMAIL = re.compile(r"[^@\s]+@[^@\s]+")
+# Nothing that could add recipients or headers to a mailto: link.
+EMAIL = re.compile(r"[^@\s?&,;:<>()\[\]\\\"/]+@[^@\s?&,;:<>()\[\]\\\"/]+")
 ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 # Lone surrogates cannot be stored as UTF-8, NUL not at all.
 LINE_BREAKING = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]")
@@ -108,7 +109,8 @@ def _parse(data: object, apps: Collection[str]) -> Entry | str:
     if page is None:
         return "page"
     page = re.split(r"[?#]", page, maxsplit=1)[0]
-    if len(page) > PAGE_CHARS or (page and not page.startswith("/")):
+    # A path on the app's own site: //host and backslashes lead elsewhere.
+    if len(page) > PAGE_CHARS or (page and (page[:1] != "/" or page[:2] == "//" or "\\" in page)):
         return "page"
     context: dict[str, str] = {}
     supplied = fields.get("context", {})
@@ -148,8 +150,13 @@ async def _read(request: Request) -> bytes | None:
     return bytes(body)
 
 
-def _widget() -> tuple[bytes, str]:
-    source = files("feedback_kit").joinpath("widget.js").read_bytes()
+def _widget() -> tuple[bytes, str] | None:
+    try:
+        source = files("feedback_kit").joinpath("widget.js").read_bytes()
+    except FileNotFoundError:
+        # Built from a checkout without scripts/build.sh. The endpoint still works.
+        log.warning("feedback widget.js is missing from the package: run scripts/build.sh")
+        return None
     return source, '"' + hashlib.sha256(source).hexdigest()[:16] + '"'
 
 
@@ -179,7 +186,7 @@ def router(
     limits = Limits(per_day)
     slots = asyncio.Semaphore(SLOTS)
     waiting = 0
-    widget, etag = _widget()
+    widget = _widget()
     api = APIRouter()
 
     def allowed(request: Request) -> tuple[bool, dict[str, str]]:
@@ -189,12 +196,20 @@ def router(
             return False, {}
         [origin] = supplied
         if origin in origins:
-            return True, {"Access-Control-Allow-Origin": origin, "Vary": "Origin"}
+            return True, {
+                "Access-Control-Allow-Origin": origin,
+                # So the widget can wait as long as it is asked to.
+                "Access-Control-Expose-Headers": "Retry-After",
+                "Vary": "Origin",
+            }
         host = request.headers.getlist("host")
         return host == [origin.partition("://")[2]] and origin != "null", {"Vary": "Origin"}
 
     @api.get("/widget.js", include_in_schema=False)
     async def script(request: Request) -> Response:  # pyright: ignore[reportUnusedFunction]
+        if widget is None:
+            return Response(status_code=404)
+        source, etag = widget
         headers = {
             "ETag": etag,
             "Cache-Control": "public, max-age=300",
@@ -203,7 +218,7 @@ def router(
         }
         if request.headers.get("if-none-match") == etag:
             return Response(status_code=304, headers=headers)
-        return Response(widget, headers=headers, media_type="text/javascript; charset=utf-8")
+        return Response(source, headers=headers, media_type="text/javascript; charset=utf-8")
 
     @api.options("", include_in_schema=False)
     async def preflight(request: Request) -> Response:  # pyright: ignore[reportUnusedFunction]
@@ -223,7 +238,8 @@ def router(
         ok, cors = allowed(request)
         if not ok:
             return _answer(403, "origin", cors)
-        if wait := limits.visitor(client(request)):
+        visitor = client(request)
+        if wait := limits.visitor(visitor):
             return _answer(429, "rate_limited", cors, retry_after=wait)
         content_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
         if content_type != "application/json":
@@ -260,8 +276,12 @@ def router(
             async with asyncio.timeout(STORE_SECONDS):
                 new = await store.add(entry)
         except Exception as error:
-            # Database errors can quote stored values, so only the type is logged.
-            log.warning("feedback not stored: %s", type(error).__name__)
+            # Database errors can quote stored values, so only the type is logged. After a
+            # timeout the commit may still happen: the widget's repeat then finds the entry.
+            log.warning("feedback not confirmed: %s", type(error).__name__)
+            # A failing database is not the visitor's doing. A full queue is not refunded,
+            # so a flood cannot keep it full.
+            limits.refund(visitor, entry.app)
             return _answer(503, "unavailable", cors, retry_after=WAIT_SECONDS)
         finally:
             slots.release()

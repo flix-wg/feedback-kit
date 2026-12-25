@@ -41,6 +41,14 @@ class Limits:
             self._full_at.popitem(last=False)
         return 0
 
+    def refund(self, key: Hashable, app: str) -> None:
+        """Give back a send that was spent but not stored."""
+        if key in self._full_at:
+            self._full_at[key] -= VISITOR_INTERVAL
+        day, count = self._days.get(app, (date.min, 0))
+        if count:
+            self._days[app] = (day, count - 1)
+
     def app(self, app: str) -> int:
         """Spend one of the app's sends of this UTC day. Return 0, or the seconds until tomorrow."""
         now = datetime.now(UTC)
