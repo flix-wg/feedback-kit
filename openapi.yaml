@@ -1,0 +1,116 @@
+openapi: 3.1.0
+info:
+  title: feedback-kit
+  version: 0.1.0
+  description: |
+    The contract between the widget and any server. Paths are relative to where the endpoint is
+    mounted, such as /api/feedback; "/" stands for that path itself, without a trailing slash:
+    POST /api/feedback. Errors never quote what was sent.
+paths:
+  /widget.js:
+    get:
+      summary: The widget for a script tag. It sends to the path it was loaded from, without /widget.js.
+      responses:
+        "200":
+          description: JavaScript, with an ETag.
+          content:
+            text/javascript: {}
+        "304":
+          description: Not modified.
+  /:
+    post:
+      summary: Store one entry
+      description: |
+        Needs an Origin header that matches the request's Host, or one of the listed origins.
+        Listed origins get CORS headers; no credentials are used.
+      parameters:
+        - in: header
+          name: Origin
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Entry" }
+      responses:
+        "201":
+          description: Stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: { type: string, format: uuid }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "408": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Retry" }
+        "503": { $ref: "#/components/responses/Retry" }
+    options:
+      summary: CORS preflight, for listed origins only
+      responses:
+        "204":
+          description: Allowed. POST with Content-Type, cached for a day.
+        "403": { $ref: "#/components/responses/Error" }
+components:
+  schemas:
+    Entry:
+      type: object
+      additionalProperties: false
+      required: [app, kind, message]
+      properties:
+        app:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9_-]{0,63}$"
+          description: One of the apps the server allows.
+        kind:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9_-]{0,31}$"
+        message:
+          type: string
+          minLength: 1
+          maxLength: 4000
+          description: Trimmed. Line breaks and tabs are allowed, other control characters are not.
+        page:
+          type: string
+          maxLength: 500
+          description: A path starting with /. The server drops any query or fragment.
+          default: ""
+        context:
+          type: object
+          maxProperties: 10
+          description: Label (1 to 40 characters, one line) to text (up to 1000 characters), as the form showed it.
+          additionalProperties: { type: string, maxLength: 1000 }
+          default: {}
+        email:
+          type: string
+          maxLength: 254
+          description: Empty, or an address for an answer.
+          default: ""
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: |
+            origin, rate_limited, content_type, timeout, too_large, body, busy, unavailable,
+            or the name of the field that is wrong.
+  responses:
+    Error:
+      description: Refused.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Retry:
+      description: Refused for now. Retry-After says when to try again, in seconds.
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
