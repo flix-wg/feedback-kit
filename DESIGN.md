@@ -52,7 +52,7 @@ A public CDN such as jsDelivr works too once the package is published, with an i
 
 ## What is stored
 
-Only what the person sees in the form before sending: app, kind, message, page path without its query, email if they want an answer, and context. Context holds the fields the app passes, which the form always shows, and the details the app offers and the person ticks, such as the search text. Both are label and text, so they share one `context` column. Plus an ID, the time and a status.
+Only what the person sees in the form before sending: app, kind, message, page path without its query, email if they want an answer, and context. Context holds the page title, window width, language and the app's version, the fields the app passes, which the form always shows, and the details the app offers and the person ticks, such as the search text. Both are label and text, so they share one `context` column. Plus an ID, the time and a status.
 
 Never stored or logged: IP address, browser string, referrer, cookies, account ID. The IP address is used in memory only, for the rate limit.
 

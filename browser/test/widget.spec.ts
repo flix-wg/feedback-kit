@@ -152,18 +152,26 @@ test.describe("same origin", () => {
     await opener.click();
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByRole("radio", { name: "Something doesn’t work" })).toBeChecked();
-    await expect(dialog.getByRole("region", { name: "What will be sent" })).toContainText("paper42");
+    const preview = dialog.getByRole("region", { name: "What will be sent" });
+    await expect(preview).toContainText("paper42");
+    await expect(preview).toContainText("Page titlefeedback-kit with FastAPI");
     await dialog.getByRole("textbox", { name: "Message" }).fill("Wrong year");
     await dialog.getByRole("button", { name: "Send" }).click();
     await expect(dialog.getByRole("heading", { name: /Thanks/ })).toBeFocused();
     const { id, ...rest } = sent();
+    const language = await page.evaluate(() => navigator.language);
     expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     expect(rest).toEqual({
       app: "demo",
       kind: "problem",
       message: "Wrong year",
       page: "/",
-      context: { paper: "42" },
+      context: {
+        title: "feedback-kit with FastAPI",
+        width: `${page.viewportSize()!.width} px`,
+        language,
+        paper: "42",
+      },
       email: "",
       cookie: undefined,
       referer: undefined,
@@ -204,7 +212,12 @@ test.describe("same origin", () => {
     await shot(page, "details");
     await dialog.getByRole("button", { name: "Send" }).click();
     await expect(dialog.getByRole("heading", { name: /Thanks/ })).toBeVisible();
-    expect(sent().context).toEqual({ search: "graph networks" });
+    expect(sent().context).toEqual({
+      title: expect.any(String),
+      width: expect.any(String),
+      language: expect.any(String),
+      search: "graph networks",
+    });
   });
 });
 
@@ -239,6 +252,9 @@ test.describe("other origin", () => {
     await page.getByRole("button", { name: "Feedback", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Feedback senden" });
     await dialog.getByRole("textbox", { name: "Nachricht" }).fill("Funktioniert auch von hier.");
+    const preview = dialog.getByRole("region", { name: "Das wird gesendet" });
+    await expect(preview).toContainText("SeitentitelAndere Herkunft");
+    await expect(preview).toContainText("Version1.2.3");
     await shot(page, "german");
     await dialog.getByRole("button", { name: "Senden" }).click();
     await expect(dialog.getByRole("heading", { name: "Danke, das Feedback wurde gesendet." })).toBeFocused();

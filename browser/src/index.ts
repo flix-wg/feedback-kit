@@ -10,6 +10,10 @@ export interface Texts {
   details: string;
   preview: string;
   page: string;
+  pageTitle: string;
+  width: string;
+  language: string;
+  version: string;
   privacy: string;
   send: string;
   sending: string;
@@ -32,6 +36,8 @@ export interface Options {
   texts?: Partial<Texts>;
   /** The floating button. Without it, open() or a data-feedback element opens the form. */
   button?: boolean;
+  /** The app's version or build, sent with every entry. */
+  version?: string;
 }
 
 export interface Open {
@@ -52,6 +58,10 @@ const EN: Texts & { kinds: Record<string, string> } = {
   details: "Also send",
   preview: "What will be sent",
   page: "Page",
+  pageTitle: "Page title",
+  width: "Window width",
+  language: "Language",
+  version: "Version",
   privacy: "Only this is stored. Your IP address is used to limit abuse and is not saved.",
   send: "Send",
   sending: "Sending…",
@@ -75,6 +85,10 @@ const DE: typeof EN = {
   details: "Auch senden",
   preview: "Das wird gesendet",
   page: "Seite",
+  pageTitle: "Seitentitel",
+  width: "Fensterbreite",
+  language: "Sprache",
+  version: "Version",
   privacy: "Nur das wird gespeichert. Die IP-Adresse dient dem Schutz vor Missbrauch und wird nicht gespeichert.",
   send: "Senden",
   sending: "Wird gesendet …",
@@ -195,6 +209,17 @@ export function open(about: Open = {}): void {
   const details = Object.entries(about.details ?? {});
   const ticked = new Set<string>();
   const page = location.pathname;
+  // Cut by code points, so an emoji is never split in half.
+  const title = Array.from(document.title.trim()).slice(0, 200).join("");
+  // Sent with every entry under fixed keys, shown with the form's labels.
+  const automatic = (
+    [
+      ["title", texts.pageTitle, title],
+      ["width", texts.width, `${innerWidth} px`],
+      ["language", texts.language, navigator.language],
+      ["version", texts.version, settings.version ?? ""],
+    ] satisfies [string, string, string][]
+  ).filter(([, , value]) => value);
 
   const message = h("textarea", { name: "message", required: true, maxlength: "4000", rows: "5" });
   message.value = draft.message;
@@ -210,6 +235,7 @@ export function open(about: Open = {}): void {
       [texts.topic, kinds.find(([value]) => value === kind)![1]],
       [texts.message, message.value.trim() || "—"],
       [texts.page, page],
+      ...automatic.map(([, label, value]): [string, string] => [label, value]),
       ...Object.entries(context),
       ...(email.value.trim() ? [[texts.email, email.value.trim()] as [string, string]] : []),
       ...details.filter(([label]) => ticked.has(label)),
@@ -280,7 +306,11 @@ export function open(about: Open = {}): void {
       kind,
       message: message.value.trim(),
       page,
-      context: { ...context, ...Object.fromEntries(details.filter(([label]) => ticked.has(label))) },
+      context: {
+        ...Object.fromEntries(automatic.map(([key, , value]) => [key, value])),
+        ...context,
+        ...Object.fromEntries(details.filter(([label]) => ticked.has(label))),
+      },
       email: email.value.trim(),
     };
     const body = JSON.stringify(entry);

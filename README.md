@@ -74,7 +74,8 @@ load the script from its own origin and list your site in `FEEDBACK_ORIGINS`.
 ## The widget
 
 The script tag adds a Feedback button. `data-lang="de"` or `"en"` sets the language, otherwise it
-follows `<html lang>`; `data-button="false"` leaves the button out. Any element can open the form,
+follows `<html lang>`; `data-button="false"` leaves the button out; `data-version` is your app's
+version or build, sent with every entry. Any element can open the form,
 and its other `data-feedback-*` attributes become context that the form shows and sends:
 
 ```html
@@ -92,7 +93,10 @@ open({ kind: "data", context: { "Paper ID": "42" }, details: { Search: query } }
 ```
 
 `context` is always shown and sent. `details` get a checkbox and are sent only if ticked. `texts`
-replaces any text, `lang` picks English or German, `button: false` leaves the button out.
+replaces any text, `lang` picks English or German, `button: false` leaves the button out,
+`version` is sent with every entry. The form also sends, and shows, the page title, the window
+width and the browser's language, as `title`, `width` and `language` in `context`. That leaves
+six of the ten context fields for your own.
 `window.feedbackKit.open` does the same for the script tag.
 
 Colours follow the system's light or dark mode. To match your app, set any of these on `:root`
@@ -103,8 +107,8 @@ or on your dark theme: `--fk-bg`, `--fk-fg`, `--fk-muted`, `--fk-line`, `--fk-so
 ## What is stored, and who can see it
 
 One row in `feedback.entries` per entry: app, kind, message, page path without its query,
-context, email if given, time and status. Never the IP address, browser, referrer, cookies or
-account. The IP address is only kept in memory, for the limits.
+context (with page title, window width, language and your version), email if given, time and
+status. Never the IP address, browser string, referrer, cookies or account. The IP address is only kept in memory, for the limits.
 
 - `feedback_writer` adds entries and deletes expired ones. It cannot read them.
 - `feedback_reader` is for your own tool: it reads, sets `status` (`new`, `read`, `done`) and
