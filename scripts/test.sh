@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Every check, in OrbStack containers named fbk-*, with no fixed host ports. Removes them at the end.
-# Screenshots go to $SHOTS (default: browser/test-results/shots).
+# Every check, in Docker containers named fbk-*, with no fixed host ports. Removes them at the end.
+# Screenshots go to $SHOTS (default: dist/shots; Playwright empties test-results when it starts).
 source "$(dirname "$0")/lib.sh"
-SHOTS="${SHOTS:-$ROOT/browser/test-results/shots}"
+SHOTS="${SHOTS:-$ROOT/dist/shots}"
 mkdir -p "$SHOTS" "$ROOT/dist"
 trap cleanup EXIT
 cleanup
@@ -14,7 +14,7 @@ step "widget: types, build, size"
 node_run browser "npm ci --no-audit --no-fund >/dev/null && npm run build >/dev/null && npm pack --pack-destination ../dist >/dev/null 2>&1"
 printf 'widget.js: %s bytes, %s gzip, %s brotli\n' "$(wc -c < browser/dist/widget.js | tr -d ' ')" \
   "$(gzip -9c browser/dist/widget.js | wc -c | tr -d ' ')" \
-  "$(docker run --rm -v "$ROOT/browser/dist":/d "$PY_IMAGE" sh -c 'pip install -q --root-user-action=ignore brotli 2>/dev/null; python -c "import brotli,sys;print(len(brotli.compress(open(\"/d/widget.js\",\"rb\").read())))"')"
+  "$(docker run --rm --memory 256m "${CACHE[@]}" -v "$ROOT/browser/dist":/d "$PY_IMAGE" sh -c 'pip install -q --root-user-action=ignore brotli 2>/dev/null; python -c "import brotli,sys;print(len(brotli.compress(open(\"/d/widget.js\",\"rb\").read())))"')"
 cp browser/dist/widget.js server/feedback_kit/widget.js
 echo "React example builds against the package:"
 node_run examples/react "npm install --no-audit --no-fund --no-package-lock >/dev/null && npm run build 2>&1 | grep -E 'built in|error'"
@@ -31,14 +31,14 @@ psql -d e2e < server/schema.sql
 psql -d e2e -c "CREATE ROLE endpoint LOGIN PASSWORD '$EP_PASSWORD' IN ROLE feedback_writer"
 E2E_URL="postgresql://endpoint:$EP_PASSWORD@fbk-pg/e2e"
 
-docker run -d --name fbk-host --network "$NET" -v "$ROOT":/repo:ro -e DATABASE_URL="${E2E_URL/postgresql/postgresql+asyncpg}" \
+docker run -d --name fbk-host --network "$NET" --memory 512m "${CACHE[@]}" -v "$ROOT":/repo:ro -e DATABASE_URL="${E2E_URL/postgresql/postgresql+asyncpg}" \
   -w /repo/examples/fastapi "$PY_IMAGE" sh -c \
   "pip install -q --root-user-action=ignore '$(ls dist/*.whl | sed 's#^#/repo/#')[serve]' && uvicorn main:app --host 0.0.0.0 --port 8000 --no-access-log" >/dev/null
 docker build -q -f server/Dockerfile -t fbk-feedback . >/dev/null
-docker run -d --name fbk-svc --network "$NET" -e DATABASE_URL="$E2E_URL" -e FEEDBACK_APPS=demo \
+docker run -d --name fbk-svc --network "$NET" --memory 256m -e DATABASE_URL="$E2E_URL" -e FEEDBACK_APPS=demo \
   -e FEEDBACK_ORIGINS=http://fbk-page:8080 fbk-feedback >/dev/null
 node_run browser "rm -rf /tmp/c && mkdir /tmp/c && cd /tmp/c && npm init -y >/dev/null && npm install --no-audit --no-fund /repo/dist/feedback-kit-0.1.0.tgz esbuild@0.28.2 >/dev/null && npx esbuild /repo/browser/test/pages/npm-entry.ts --bundle --minify --outfile=/repo/browser/test/pages/npm.js --log-level=warning"
-docker run -d --name fbk-page --network "$NET" -v "$ROOT/browser/test/pages":/pages:ro "$PY_IMAGE" \
+docker run -d --name fbk-page --network "$NET" --memory 256m -v "$ROOT/browser/test/pages":/pages:ro "$PY_IMAGE" \
   python -m http.server 8080 -d /pages >/dev/null
 
 wait_for() {
@@ -72,7 +72,7 @@ for n in range(6):
 print(codes)
 assert codes == [201] * 5 + [429], codes"
 
-docker run --rm --network "$NET" --ipc=host -v "$ROOT":/repo -v "$SHOTS":/shots -w /repo/browser \
+docker run --rm --network "$NET" --memory 2g --ipc=host -v "$ROOT":/repo -v "$SHOTS":/shots -w /repo/browser \
   -e SAME=http://fbk-host:8000 -e PAGE=http://fbk-page:8080 -e SHOTS=/shots "$PW_IMAGE" npx playwright test
 
 stored="$(psql -d e2e -tAc "SELECT count(*) FROM feedback.entries")"
@@ -84,9 +84,12 @@ if docker logs fbk-svc 2>&1 | grep -qiE "forged|198\.51\.100|private"; then echo
 
 step "README: docker compose example behind nginx"
 export PORT=127.0.0.1:
-docker compose -p fbk-compose -f examples/html/compose.yaml up -d --build --wait --quiet-pull 2>&1 | tail -1
-docker run --rm --network fbk-compose_default --ipc=host -v "$ROOT":/repo -v "$SHOTS":/shots -w /repo/browser \
+docker compose -p fbk-compose -f examples/html/compose.yaml -f scripts/compose.test.yaml up -d --build --wait --quiet-pull 2>&1 | tail -1
+docker run --rm --network fbk-compose_default --memory 2g --ipc=host -v "$ROOT":/repo -v "$SHOTS":/shots -w /repo/browser \
   -e COMPOSE=http://web -e SHOTS=/shots "$PW_IMAGE" npx playwright test --grep compose
-echo "stored: $(docker compose -p fbk-compose -f examples/html/compose.yaml exec -T db psql -U postgres -d feedback -tAc 'SELECT count(*) FROM feedback.entries')"
-docker compose -p fbk-compose -f examples/html/compose.yaml down -v --rmi local >/dev/null 2>&1
+counts="$(docker compose -p fbk-compose -f examples/html/compose.yaml exec -T db psql -U postgres -d feedback -tAc \
+  "SELECT count(*), count(*) FILTER (WHERE message = 'Lost answer') FROM feedback.entries")"
+echo "stored: $counts (all, the lost answer that was sent twice)"
+[ "$counts" = "3|1" ]
+docker compose -p fbk-compose -f examples/html/compose.yaml down -v >/dev/null 2>&1
 step "all checks passed"

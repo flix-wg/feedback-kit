@@ -1,0 +1,9 @@
+# Memory limits and names for the compose example in scripts/test.sh.
+services:
+  db:
+    mem_limit: 512m
+  feedback:
+    image: fbk-compose-feedback
+    mem_limit: 256m
+  web:
+    mem_limit: 128m
