@@ -26,6 +26,12 @@ One script tag. The server delivers the widget, so there is no outside CDN, and 
 <script src="/api/feedback/widget.js" data-app="my-app" defer></script>
 ```
 
+Any element can open the form, with its other `data-feedback-*` attributes as context, so pages need no script of their own:
+
+```html
+<button data-feedback="data" data-feedback-paper="42">Something wrong with this paper?</button>
+```
+
 Or installed, for apps with a bundler:
 
 ```ts
@@ -62,7 +68,7 @@ Never stored or logged: IP address, browser string, referrer, cookies, account I
 
 ## Look
 
-Shadow DOM, so styles don't leak in or out. Colours, font and corner radius through CSS variables, light and dark. All texts can be replaced; English and German come with it. Works with keyboard and screen reader and at 320 px. Target: below 10 KB compressed.
+Shadow DOM, so styles don't leak in or out. The styles are a constructed stylesheet and the DOM is built without HTML strings, so a policy without `style-src` and with Trusted Types still works. Colours, font and corner radius through CSS variables, light and dark. All texts can be replaced; English and German come with it. Works with keyboard and screen reader and at 320 px. Target: below 10 KB compressed.
 
 ## Not in the first version
 

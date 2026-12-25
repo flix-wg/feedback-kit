@@ -8,3 +8,5 @@ browser/test-results/
 browser/playwright-report/
 .ruff_cache/
 .pytest_cache/
+browser/test/pages/npm.js
+examples/react/package-lock.json
