@@ -40,10 +40,11 @@ APP = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 KIND = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 ORIGIN = re.compile(r"https?://[^/?#@\s]+")
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+")
+ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 # Lone surrogates cannot be stored as UTF-8, NUL not at all.
 LINE_BREAKING = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]")
 TEXT_BREAKING = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]")
-FIELDS = {"app", "kind", "message", "page", "context", "email"}
+FIELDS = {"id", "app", "kind", "message", "page", "context", "email"}
 
 
 @dataclass(frozen=True)
@@ -126,7 +127,12 @@ def _parse(data: object, apps: Collection[str]) -> Entry | str:
     email = _line(fields.get("email", ""), EMAIL_CHARS)
     if email is None or (email and not EMAIL.fullmatch(email)):
         return "email"
-    return Entry(app, kind, message, page, context, email or None)
+    id = fields.get("id")
+    if id is None:
+        return Entry(app, kind, message, page, context, email or None)
+    if not isinstance(id, str) or not ID.fullmatch(id):
+        return "id"
+    return Entry(app, kind, message, page, context, email or None, UUID(id))
 
 
 async def _read(request: Request) -> bytes | None:
@@ -252,17 +258,21 @@ def router(
             waiting -= 1
         try:
             async with asyncio.timeout(STORE_SECONDS):
-                id = await store.add(entry)
+                new = await store.add(entry)
         except Exception as error:
             # Database errors can quote stored values, so only the type is logged.
             log.warning("feedback not stored: %s", type(error).__name__)
             return _answer(503, "unavailable", cors, retry_after=WAIT_SECONDS)
         finally:
             slots.release()
-        log.info("feedback stored: %s app=%s kind=%s", id, entry.app, entry.kind)
-        response = Response(json.dumps({"id": str(id)}), 201, cors, "application/json")
+        # A repeated ID gets the same answer, whether it was stored now or before, and by whom.
+        response = Response(json.dumps({"id": str(entry.id)}), 201, cors, "application/json")
+        if not new:
+            return response
+        log.info("feedback stored: %s app=%s kind=%s", entry.id, entry.app, entry.kind)
         if notify:
-            response.background = BackgroundTask(_notify, notify, Notice(id, entry.app, entry.kind))
+            notice = Notice(entry.id, entry.app, entry.kind)
+            response.background = BackgroundTask(_notify, notify, notice)
         return response
 
     return api

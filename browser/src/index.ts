@@ -13,6 +13,7 @@ export interface Texts {
   privacy: string;
   send: string;
   sending: string;
+  retry: string;
   cancel: string;
   close: string;
   sent: string;
@@ -54,11 +55,12 @@ const EN: Texts & { kinds: Record<string, string> } = {
   privacy: "Only this is stored. Your IP address is used to limit abuse and is not saved.",
   send: "Send",
   sending: "Sending…",
+  retry: "Try again",
   cancel: "Cancel",
   close: "Close",
   sent: "Thanks, your feedback was sent.",
   more: "Send more",
-  failed: "Not sent. Your text is still here, so you can try again.",
+  failed: "Not sent. Your text is still here.",
   limited: "Not sent: too many messages. Try again later. Your text is still here.",
   kinds: { general: "General", problem: "Something doesn’t work", idea: "Idea" },
 };
@@ -76,16 +78,20 @@ const DE: typeof EN = {
   privacy: "Nur das wird gespeichert. Die IP-Adresse dient dem Schutz vor Missbrauch und wird nicht gespeichert.",
   send: "Senden",
   sending: "Wird gesendet …",
+  retry: "Erneut versuchen",
   cancel: "Abbrechen",
   close: "Schließen",
   sent: "Danke, das Feedback wurde gesendet.",
   more: "Noch etwas senden",
-  failed: "Nicht gesendet. Der Text bleibt hier für einen neuen Versuch.",
+  failed: "Nicht gesendet. Der Text bleibt hier.",
   limited: "Nicht gesendet: zu viele Nachrichten. Bitte später erneut versuchen. Der Text bleibt hier.",
   kinds: { general: "Allgemein", problem: "Etwas funktioniert nicht", idea: "Idee" },
 };
 
 const SEND_MS = 15_000;
+// Pauses before each repeat. A longer Retry-After than the last one ends the attempts.
+const PAUSES_MS = [1_000, 2_000, 4_000];
+const REPEAT = new Set([0, 429, 502, 503, 504]);
 const PREFIX = "data-feedback-";
 
 type Attrs = Record<string, string | boolean | ((event: Event) => void)>;
@@ -112,6 +118,42 @@ let host: HTMLElement | undefined;
 let dialog: HTMLDialogElement | undefined;
 // Kept until sent, so closing the form by mistake loses nothing.
 let draft = { message: "", email: "" };
+// One ID per entry, kept while the same entry is repeated, so the server stores it once.
+let attempt = { body: "", id: "" };
+
+function uuid(): string {
+  // crypto.randomUUID needs HTTPS; this works on any page.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/** Send until the server confirms or the repeats run out. Return the last status, 0 for no answer. */
+async function deliver(endpoint: string, body: string): Promise<number> {
+  for (let tries = 0; ; tries++) {
+    let status = 0;
+    let wait = 0;
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        signal: AbortSignal.timeout(SEND_MS),
+        body,
+      });
+      status = response.status;
+      wait = Number(response.headers.get("Retry-After")) * 1000 || 0;
+    } catch {
+      status = 0;
+    }
+    const pause = PAUSES_MS[tries];
+    if (!REPEAT.has(status) || pause === undefined || wait > PAUSES_MS[PAUSES_MS.length - 1]) return status;
+    await new Promise((resolve) => setTimeout(resolve, Math.max(pause, wait)));
+  }
+}
 
 export function init(settings: Options): void {
   if (!options) document.addEventListener("click", clicked);
@@ -233,31 +275,23 @@ export function open(about: Open = {}): void {
     send.disabled = true;
     send.textContent = texts.sending;
     error.textContent = "";
-    let status = 0;
-    try {
-      const response = await fetch(settings.endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "omit",
-        referrerPolicy: "no-referrer",
-        signal: AbortSignal.timeout(SEND_MS),
-        body: JSON.stringify({
-          app: settings.app,
-          kind,
-          message: message.value.trim(),
-          page,
-          context: { ...context, ...Object.fromEntries(details.filter(([label]) => ticked.has(label))) },
-          email: email.value.trim(),
-        }),
-      });
-      status = response.status;
-    } catch {
-      status = 0;
-    }
+    const entry = {
+      app: settings.app,
+      kind,
+      message: message.value.trim(),
+      page,
+      context: { ...context, ...Object.fromEntries(details.filter(([label]) => ticked.has(label))) },
+      email: email.value.trim(),
+    };
+    const body = JSON.stringify(entry);
+    // Changed text is a new entry. The same text again is the same entry, even if it was stored.
+    if (body !== attempt.body) attempt = { body, id: uuid() };
+    const status = await deliver(settings.endpoint, JSON.stringify({ id: attempt.id, ...entry }));
     send.disabled = false;
-    send.textContent = texts.send;
+    send.textContent = status === 201 ? texts.send : texts.retry;
     if (status === 201) {
       draft = { message: "", email: "" };
+      attempt = { body: "", id: "" };
       form.hidden = true;
       done.hidden = false;
       heading.focus();

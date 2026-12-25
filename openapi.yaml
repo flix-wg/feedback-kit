@@ -23,6 +23,10 @@ paths:
       description: |
         Needs an Origin header that matches the request's Host, or one of the listed origins.
         Listed origins get CORS headers; no credentials are used.
+
+        201 comes only once the entry is committed. Send the same `id` again after a lost answer
+        or a 429, 502, 503 or 504: it is stored once, and every repeat gets the same 201, whether
+        the entry was stored now, before, or by somebody else.
       parameters:
         - in: header
           name: Origin
@@ -35,7 +39,7 @@ paths:
             schema: { $ref: "#/components/schemas/Entry" }
       responses:
         "201":
-          description: Stored.
+          description: Committed, now or before.
           content:
             application/json:
               schema:
@@ -63,6 +67,10 @@ components:
       additionalProperties: false
       required: [app, kind, message]
       properties:
+        id:
+          type: string
+          pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          description: Made by the sender, one per entry, lowercase. Without it, the server makes one and a repeat is stored twice.
         app:
           type: string
           pattern: "^[a-z0-9][a-z0-9_-]{0,63}$"

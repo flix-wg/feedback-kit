@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import time
 from collections.abc import Hashable
 from typing import Any
@@ -72,6 +73,24 @@ async def test_stores_no_email_when_none_is_given(serve: Serve, clean: AsyncEngi
     assert row["email"] is None and row["context"] == {}
 
 
+async def test_stores_a_repeated_id_once_and_answers_alike(
+    serve: Serve, clean: AsyncEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, "feedback_kit")
+    client = await serve()
+    id = str(uuid4())
+    first = await client.post("/api/feedback", json=ENTRY | {"id": id})
+    again = await client.post("/api/feedback", json=ENTRY | {"id": id})
+    other = await client.post("/api/feedback", json=ENTRY | {"id": id, "message": "Someone else"})
+    assert [r.status_code for r in (first, again, other)] == [201] * 3
+    assert first.json() == again.json() == other.json() == {"id": id}
+    assert dict(first.headers) | {"date": ""} == dict(other.headers) | {"date": ""}
+    assert [(str(row["id"]), row["message"]) for row in await rows(clean)] == [
+        (id, ENTRY["message"])
+    ]
+    assert caplog.text.count("feedback stored") == 1
+
+
 async def test_serves_the_widget(serve: Serve) -> None:
     client = await serve()
     response = await client.get("/api/feedback/widget.js")
@@ -138,6 +157,8 @@ BIG = "x" * (40 * 1024)
         (ENTRY | {"context": {"": "v"}}, 400, "context"),
         (ENTRY | {"context": ["a"]}, 400, "context"),
         (ENTRY | {"ip": "1.2.3.4"}, 400, "body"),
+        (ENTRY | {"id": "1"}, 400, "id"),
+        (ENTRY | {"id": "6F9619FF-8B86-D011-B42D-00C04FC964FF"}, 400, "id"),
         (["not", "an", "object"], 400, "body"),
     ],
 )

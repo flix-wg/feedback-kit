@@ -8,18 +8,38 @@ const PAGE = process.env.PAGE ?? "";
 const COMPOSE = process.env.COMPOSE ?? "";
 const SHOTS = process.env.SHOTS ?? "test-results/shots";
 
+// Playwright's screenshots in WebKit add a style element, which the page's CSP refuses.
+const SHOT_STYLE = "Refused to apply a stylesheet because";
+const shots = new WeakMap<Page, number>();
+
 /** Collect console errors, which include every Content-Security-Policy violation. */
 function watch(page: Page): string[] {
   const problems: string[] = [];
   page.on("console", (message) => {
-    if (message.type() === "error") problems.push(message.text());
+    // Firefox reports its own favicon request, which the page's CSP blocks, on the page's console.
+    if (message.type() === "error" && !message.text().includes("favicon.ico")) problems.push(message.text());
   });
   page.on("pageerror", (error) => problems.push(error.message));
   return problems;
 }
 
+/** The problems that screenshots did not cause. */
+function unexpected(page: Page, problems: string[]): string[] {
+  let left = shots.get(page) ?? 0;
+  return problems.filter((text) => !(text.startsWith(SHOT_STYLE) && left-- > 0));
+}
+
 async function shot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: `${SHOTS}/${name}-${test.info().project.name}.png` });
+  if (test.info().project.use.browserName === "webkit") shots.set(page, (shots.get(page) ?? 0) + 1);
+}
+
+/** The server's 201, after any repeats the widget makes, for example while a new database warms up. */
+function committed(page: Page): Promise<unknown> {
+  return page.waitForResponse(
+    (response) => response.url().endsWith("/api/feedback") && response.status() === 201,
+    { timeout: 20_000 },
+  );
 }
 
 async function fits(page: Page): Promise<void> {
@@ -70,40 +90,58 @@ test.describe("same origin", () => {
     await fits(page);
     await shot(page, "form");
 
-    const stored = page.waitForResponse((response) => response.url().endsWith("/api/feedback"));
+    // Real sends only from Chromium, since the visitor limit is 5.
+    if (test.info().project.use.browserName !== "chromium") await intercept(page);
+    const stored = committed(page);
     await dialog.getByRole("button", { name: "Send" }).click();
-    expect((await stored).status()).toBe(201);
+    await stored;
     const thanks = dialog.getByRole("heading", { name: "Thanks, your feedback was sent." });
     await expect(thanks).toBeFocused();
     await shot(page, "sent");
     await dialog.getByRole("button", { name: "Close" }).last().click();
     await expect(dialog).toBeHidden();
     await expect(button).toBeFocused();
-    expect(problems).toEqual([]);
+    expect(unexpected(page, problems)).toEqual([]);
   });
 
   test("keeps the text when sending fails", async ({ page }) => {
     const problems = watch(page);
     await page.goto(SAME);
-    await page.route("**/api/feedback", (route) => route.abort());
+    const ids: string[] = [];
+    await page.route("**/api/feedback", (route) => {
+      ids.push(route.request().postDataJSON().id);
+      return route.abort();
+    });
     await page.getByRole("button", { name: "Feedback", exact: true }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("textbox", { name: "Message" }).fill("Still here?");
     await dialog.getByRole("button", { name: "Send" }).click();
-    await expect(dialog.getByRole("alert")).toHaveText(
-      "Not sent. Your text is still here, so you can try again.",
-    );
+    await expect(dialog.getByRole("button", { name: "Sending…" })).toBeDisabled();
+    // Three repeats after 1, 2 and 4 seconds.
+    await expect(dialog.getByRole("alert")).toHaveText("Not sent. Your text is still here.", { timeout: 15_000 });
+    expect(ids).toHaveLength(4);
+    expect(new Set(ids).size).toBe(1);
     await expect(dialog.getByRole("textbox", { name: "Message" })).toHaveValue("Still here?");
     await fits(page);
     await shot(page, "failed");
 
+    // A Retry-After longer than the repeats wait for ends them at once.
     await page.unroute("**/api/feedback");
-    await intercept(page, 429);
-    await dialog.getByRole("button", { name: "Send" }).click();
+    await page.route("**/api/feedback", (route) =>
+      route.fulfill({ status: 429, headers: { "Retry-After": "360" }, body: '{"error":"rate_limited"}' }),
+    );
+    await dialog.getByRole("button", { name: "Try again" }).click();
     await expect(dialog.getByRole("alert")).toContainText("too many messages");
     await expect(dialog.getByRole("textbox", { name: "Message" })).toHaveValue("Still here?");
+
+    // Trying again later sends the same entry.
+    await page.unroute("**/api/feedback");
+    const sent = await intercept(page);
+    await dialog.getByRole("button", { name: "Try again" }).click();
+    await expect(dialog.getByRole("heading", { name: /Thanks/ })).toBeFocused();
+    expect(sent().id).toBe(ids[0]);
     // The page's own console error for the aborted request is the only one.
-    expect(problems.filter((text) => !text.includes("Failed to load resource"))).toEqual([]);
+    expect(unexpected(page, problems).filter((text) => !text.includes("Failed to load resource"))).toEqual([]);
   });
 
   test("sends the context of a data-feedback element, and nothing else", async ({ page, context }) => {
@@ -118,7 +156,9 @@ test.describe("same origin", () => {
     await dialog.getByRole("textbox", { name: "Message" }).fill("Wrong year");
     await dialog.getByRole("button", { name: "Send" }).click();
     await expect(dialog.getByRole("heading", { name: /Thanks/ })).toBeFocused();
-    expect(sent()).toEqual({
+    const { id, ...rest } = sent();
+    expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(rest).toEqual({
       app: "demo",
       kind: "problem",
       message: "Wrong year",
@@ -168,11 +208,32 @@ test.describe("same origin", () => {
   });
 });
 
+test.describe("repeats", () => {
+  test.skip(!SAME, "SAME is not set");
+
+  test("waits as long as Retry-After says", async ({ page }) => {
+    await page.goto(SAME);
+    const times: number[] = [];
+    await page.route("**/api/feedback", (route) => {
+      times.push(Date.now());
+      return times.length === 1
+        ? route.fulfill({ status: 503, headers: { "Retry-After": "3" }, body: '{"error":"busy"}' })
+        : route.fulfill({ status: 201, contentType: "application/json", body: '{"id":"x"}' });
+    });
+    await page.getByRole("button", { name: "Feedback", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("textbox", { name: "Message" }).fill("Busy?");
+    await dialog.getByRole("button", { name: "Send" }).click();
+    await expect(dialog.getByRole("heading", { name: /Thanks/ })).toBeFocused({ timeout: 10_000 });
+    expect(times[1] - times[0]).toBeGreaterThanOrEqual(3_000);
+  });
+});
+
 test.describe("other origin", () => {
   test.skip(!PAGE, "PAGE is not set");
 
   test("works from a script tag, in German", async ({ page }, info) => {
-    test.skip(!["light-1280", "dark-320"].includes(info.project.name), "the visitor limit is 5");
+    test.skip(!["chromium-light-1280", "chromium-dark-320"].includes(info.project.name), "the visitor limit is 5");
     const problems = watch(page);
     await page.goto(`${PAGE}/cross.html`);
     await page.getByRole("button", { name: "Feedback", exact: true }).click();
@@ -181,11 +242,11 @@ test.describe("other origin", () => {
     await shot(page, "german");
     await dialog.getByRole("button", { name: "Senden" }).click();
     await expect(dialog.getByRole("heading", { name: "Danke, das Feedback wurde gesendet." })).toBeFocused();
-    expect(problems).toEqual([]);
+    expect(unexpected(page, problems)).toEqual([]);
   });
 
   test("works installed from npm", async ({ page }, info) => {
-    test.skip(!["light-320", "dark-1280"].includes(info.project.name), "the visitor limit is 5");
+    test.skip(!["chromium-light-320", "chromium-dark-1280"].includes(info.project.name), "the visitor limit is 5");
     const problems = watch(page);
     await page.goto(`${PAGE}/npm.html`);
     await expect(page.getByRole("button", { name: "Feedback", exact: true })).toHaveCount(0);
@@ -196,27 +257,55 @@ test.describe("other origin", () => {
     await dialog.getByRole("textbox", { name: "Message" }).fill("The year is 2019, not 2009.");
     await fits(page);
     await shot(page, "npm");
-    const stored = page.waitForResponse((response) => response.url().endsWith("/api/feedback"));
+    const stored = committed(page);
     await dialog.getByRole("button", { name: "Send" }).click();
-    expect((await stored).status()).toBe(201);
+    await stored;
     await expect(dialog.getByRole("heading", { name: /Thanks/ })).toBeFocused();
-    expect(problems).toEqual([]);
+    expect(unexpected(page, problems)).toEqual([]);
   });
 });
 
 test.describe("docker compose example", () => {
   test.skip(!COMPOSE, "COMPOSE is not set");
 
-  test("stores through nginx", async ({ page }) => {
+  test("stores through nginx", async ({ page }, info) => {
+    test.skip(!["chromium-light-320", "chromium-dark-1280"].includes(info.project.name), "the visitor limit is 5");
     const problems = watch(page);
     await page.goto(COMPOSE);
     await page.getByRole("button", { name: "Something wrong with this paper?" }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("textbox", { name: "Message" }).fill("Sent through the compose example.");
-    const stored = page.waitForResponse((response) => response.url().endsWith("/api/feedback"));
+    const stored = committed(page);
     await dialog.getByRole("button", { name: "Send" }).click();
-    expect((await stored).status()).toBe(201);
+    await stored;
     await shot(page, "compose");
-    expect(problems).toEqual([]);
+    expect(unexpected(page, problems)).toEqual([]);
+  });
+
+  test("repeats a lost answer, and the server stores it once", async ({ page }, info) => {
+    test.skip(info.project.name !== "chromium-light-1280", "the visitor limit is 5");
+    await page.goto(COMPOSE);
+    const delivered: [string, number][] = [];
+    await page.route("**/api/feedback", async (route) => {
+      const id = route.request().postDataJSON().id;
+      if (delivered.length) {
+        delivered.push([id, 0]);
+        return route.continue();
+      }
+      // The server stores it, but the answer never reaches the page.
+      const response = await route.fetch();
+      delivered.push([id, response.status()]);
+      return route.abort("connectionreset");
+    });
+    await page.getByRole("button", { name: "Feedback", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("textbox", { name: "Message" }).fill("Lost answer");
+    const confirmed = page.waitForResponse((response) => response.status() === 201);
+    await dialog.getByRole("button", { name: "Send" }).click();
+    await confirmed;
+    await expect(dialog.getByRole("heading", { name: /Thanks/ })).toBeFocused();
+    expect(delivered).toHaveLength(2);
+    expect(delivered[0][1]).toBe(201);
+    expect(delivered[1][0]).toBe(delivered[0][0]);
   });
 });

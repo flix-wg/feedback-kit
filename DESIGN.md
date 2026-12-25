@@ -58,7 +58,7 @@ Never stored or logged: IP address, browser string, referrer, cookies, account I
 
 ## Rules
 
-- **Truth:** "sent" appears only after the server has stored the entry. If sending fails, the text stays.
+- **Truth:** every write is repeated until confirmed. The server answers success only after the entry is committed, and "sent" appears only after that answer. The widget makes an ID for each entry and sends it along; a repeat with the same ID is stored once and gets the same answer, whatever was stored under it before and by whom. On 429 (after its `Retry-After`), 502, 503, 504 and network errors the widget repeats after 1, 2 and 4 seconds, then says it was not sent, keeps the text in the open form and offers "Try again", which sends the same entry with the same ID. Nothing goes into local storage, and there is no broker or background worker.
 - **Limits:** request size, field lengths, number of context fields, sends per visitor and per app and day, and one database write at a time, so a slow database never takes more than one of the host's connections. The limits live in the memory of one process. The host app can add its own limiter as a FastAPI dependency of the router.
 - **Origins:** pages on the endpoint's own host, and the listed origins of other sites. No cookies are needed or sent.
 - **Visitor address:** the host passes a function that finds it, for example from the header its own proxy sets. The default takes the direct peer, never a header a browser could forge.

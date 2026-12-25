@@ -16,6 +16,8 @@ class Entry:
     page: str = ""
     context: dict[str, str] = field(default_factory=dict[str, str])
     email: str | None = None
+    # Made by the sender, so a repeat after a lost answer is stored once.
+    id: UUID = field(default_factory=uuid4)
 
 
 # Server-side limits, so a slow or locked table never holds a connection for long.
@@ -26,6 +28,8 @@ _PURGE = text(
 _INSERT = text(
     "INSERT INTO feedback.entries (id, app, kind, message, page, context, email)"
     " VALUES (:id, :app, :kind, :message, :page, CAST(:context AS jsonb), :email)"
+    # Without a conflict target, which would need SELECT on id. The ID is the only unique column.
+    " ON CONFLICT DO NOTHING"
 )
 
 
@@ -36,15 +40,14 @@ class Store:
         self._engine = engine
         self._days = retention_days
 
-    async def add(self, entry: Entry) -> UUID:
-        """Store the entry and delete expired ones, in one transaction."""
-        id = uuid4()
+    async def add(self, entry: Entry) -> bool:
+        """Store the entry, delete expired ones, commit. False if the ID was stored before."""
         async with self._engine.begin() as connection:
             await self._purge(connection)
-            await connection.execute(
+            result = await connection.execute(
                 _INSERT,
                 {
-                    "id": id,
+                    "id": entry.id,
                     "app": entry.app,
                     "kind": entry.kind,
                     "message": entry.message,
@@ -53,7 +56,7 @@ class Store:
                     "email": entry.email,
                 },
             )
-        return id
+        return result.rowcount == 1
 
     async def purge(self) -> None:
         """Delete expired entries. Adding an entry does this too."""
