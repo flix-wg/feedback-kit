@@ -81,7 +81,12 @@ test.describe("same origin", () => {
     await expect(dialog).toBeVisible();
     const message = dialog.getByRole("textbox", { name: "Message" });
     await expect(message).toBeFocused();
-    await message.fill("The filter for years does nothing.");
+    // A form feed, as pasted from a PDF, goes as a space, which the server takes. Set directly,
+    // since Firefox's fill drops it.
+    await message.evaluate((box: HTMLTextAreaElement) => {
+      box.value = "The filter for years\fdoes nothing.";
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     await dialog.getByRole("radio", { name: "Idea" }).check();
     await dialog.getByRole("textbox", { name: /Email/ }).fill("ada@example.org");
     const preview = dialog.getByRole("region", { name: "What will be sent" });
@@ -228,7 +233,7 @@ test.describe("same origin", () => {
     await page.evaluate(
       (context) =>
         (window as unknown as { feedbackKit: { open: (o: object) => void } }).feedbackKit.open({
-          context: { title: "Set by the app", ...context },
+          context: { title: "Set by the app", "Copied\n": "page\vbreak", ...context },
         }),
       context,
     );
@@ -243,6 +248,7 @@ test.describe("same origin", () => {
     const fields = sent().context as Record<string, string>;
     expect(Object.keys(fields)).toHaveLength(10);
     expect(fields.title).toBe("Set by the app");
+    expect(fields.Copied).toBe("page break");
     expect(Math.max(...Object.values(fields).map((value) => value.length))).toBe(1000);
     for (const value of Object.values(fields)) expect(shown).toContain(value);
   });
@@ -362,9 +368,11 @@ test.describe("account", () => {
     await shot(page, "account");
     await dialog.getByRole("button", { name: "Send" }).click();
     await expect(dialog.getByRole("alert")).toHaveText(
-      "Not sent: you are no longer signed in. Sign in again, or send without the tick. Your text is still here.",
+      "Not sent: you are no longer signed in. Send it without the tick, or copy your text before you sign in again.",
     );
     await expect(message).toHaveValue("Please write back.");
+    const unsent = () => page.evaluate(() => (window as unknown as { unsent: () => boolean }).unsent());
+    expect(await unsent()).toBe(true);
     // Not repeated, and only the yes: no address, no account.
     expect(bodies).toHaveLength(1);
     expect(bodies[0].contact).toBe(true);
@@ -379,6 +387,7 @@ test.describe("account", () => {
     expect(sent()).not.toHaveProperty("contact");
     expect(sent()).not.toHaveProperty("email");
     expect(sent().id).not.toBe(bodies[0].id);
+    expect(await unsent()).toBe(false);
     expect(unexpected(page, problems).filter((text) => !text.includes("Failed to load resource"))).toEqual([]);
   });
 });

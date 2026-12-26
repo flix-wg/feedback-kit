@@ -1,6 +1,6 @@
 [project]
 name = "feedback-kit"
-version = "0.1.0"
+version = "0.1.1"
 description = "A small feedback form whose entries stay in the app's own Postgres database"
 requires-python = ">=3.12"
 license = "MIT"

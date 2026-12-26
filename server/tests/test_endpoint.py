@@ -257,6 +257,19 @@ async def test_links_the_account_only_for_a_person_who_ticks_it(
     ]
 
 
+async def test_never_links_an_account_from_a_listed_origin(serve: Serve) -> None:
+    async def account(_: Request) -> str | None:
+        return "account-7"
+
+    client = await serve(origins={"https://app.example"}, account=account)
+    ticked = ENTRY | {"contact": True}
+    across = await client.post(
+        "/api/feedback", json=ticked, headers={"Origin": "https://app.example"}
+    )
+    assert (across.status_code, across.json()) == (400, {"error": "contact"})
+    assert (await client.post("/api/feedback", json=ticked)).status_code == 201
+
+
 async def test_counts_streamed_bytes_without_a_length(serve: Serve) -> None:
     client = await serve(client=anyone)
 
@@ -389,6 +402,40 @@ async def test_a_locked_expired_entry_never_holds_up_a_new_one(
     await Store(writer, retention_days=30).purge()
     await writer.dispose()
     assert [row["message"] for row in await rows(clean)] == [ENTRY["message"]]
+
+
+async def test_a_slow_purge_never_costs_the_entry_within_the_hosts_timeouts(
+    serve: Serve, clean: AsyncEngine
+) -> None:
+    async with clean.connect() as connection:
+        await connection.execute(
+            text(
+                "INSERT INTO feedback.entries (id, app, kind, message, created_at)"
+                " SELECT gen_random_uuid(), 'demo', 'general', 'old', now() - make_interval("
+                "days => 31, mins => n) FROM generate_series(0, 5) AS n"
+            )
+        )
+        await connection.execute(
+            text(
+                "CREATE FUNCTION feedback.slow() RETURNS trigger LANGUAGE plpgsql"
+                " AS 'BEGIN PERFORM pg_sleep(0.5); RETURN OLD; END'"
+            )
+        )
+        await connection.execute(
+            text(
+                "CREATE TRIGGER slow BEFORE DELETE ON feedback.entries"
+                " FOR EACH ROW EXECUTE FUNCTION feedback.slow()"
+            )
+        )
+    try:
+        # A host's client timeout below the kit's own 3 s, as asyncpg's command_timeout.
+        client = await serve(retention_days=30, connect={"command_timeout": 2.5})
+        assert (await client.post("/api/feedback", json=ENTRY)).status_code == 201
+    finally:
+        async with clean.connect() as connection:
+            await connection.execute(text("DROP TRIGGER slow ON feedback.entries"))
+            await connection.execute(text("DROP FUNCTION feedback.slow()"))
+    assert sorted(row["message"] for row in await rows(clean)) == [ENTRY["message"]] + ["old"] * 6
 
 
 async def test_deletes_expired_entries(serve: Serve, clean: AsyncEngine) -> None:
