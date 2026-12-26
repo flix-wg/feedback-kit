@@ -18,14 +18,14 @@ printf 'widget.js: %s bytes, %s gzip, %s brotli\n' "$(wc -c < browser/dist/widge
   "$(docker run --rm --memory 256m "${CACHE[@]}" -v "$ROOT/browser/dist":/d "$PY_IMAGE" sh -c 'pip install -q --root-user-action=ignore brotli 2>/dev/null; python -c "import brotli,sys;print(len(brotli.compress(open(\"/d/widget.js\",\"rb\").read())))"')"
 cp browser/dist/widget.js server/feedback_kit/widget.js
 echo "React example: Vite builds the packed package, and keeps the widget:"
-node_run examples/react "npm ci --no-audit --no-fund >/dev/null && npm install --no-save --no-audit --no-fund ../../dist/feedback-kit-0.1.1.tgz >/dev/null && npm run build 2>&1 | grep -E 'built in|error' && grep -lq data-feedback-kit dist/assets/*.js"
+node_run examples/react "npm ci --no-audit --no-fund >/dev/null && npm install --no-save --no-audit --no-fund ../../dist/feedback-kit-0.1.2.tgz >/dev/null && npm run build 2>&1 | grep -E 'built in|error' && grep -lq data-feedback-kit dist/assets/*.js"
 
 step "server: lint, types, tests against Postgres, wheel"
 py_run "uv sync -q --locked && uv run ruff check . ../examples/fastapi && uv run ruff format --check . ../examples/fastapi && uv run pyright && uv run pytest -q && uv build -q --wheel --out-dir ../dist" 2>&1 | grep -v 'notice\]'
 
 echo "both packages carry the licence and the widget:"
-python3 -m zipfile -l dist/feedback_kit-0.1.1-py3-none-any.whl | grep -cE 'licenses/LICENSE|feedback_kit/widget.js' | grep -qx 2
-tar -tzf dist/feedback-kit-0.1.1.tgz | grep -cE '^package/(LICENSE|dist/widget.js)$' | grep -qx 2
+python3 -m zipfile -l dist/feedback_kit-0.1.2-py3-none-any.whl | grep -cE 'licenses/LICENSE|feedback_kit/widget.js' | grep -qx 2
+tar -tzf dist/feedback-kit-0.1.2.tgz | grep -cE '^package/(LICENSE|dist/widget.js)$' | grep -qx 2
 
 step "end to end: the wheel in the FastAPI example, the container, a page on another origin, the npm package"
 EP_PASSWORD="$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')"
@@ -42,7 +42,7 @@ docker run -d --name fbk-host --network "$NET" --memory 512m "${CACHE[@]}" -v "$
 docker build -q -f server/Dockerfile -t fbk-feedback . >/dev/null
 docker run -d --name fbk-svc --network "$NET" --memory 256m -e DATABASE_URL="$E2E_URL" -e FEEDBACK_APPS=demo \
   -e FEEDBACK_ORIGINS=http://fbk-page:8080 fbk-feedback >/dev/null
-node_run browser "rm -rf /tmp/c && mkdir /tmp/c && cd /tmp/c && npm init -y >/dev/null && npm install --no-audit --no-fund /repo/dist/feedback-kit-0.1.1.tgz esbuild@0.28.2 >/dev/null && npx esbuild /repo/browser/test/pages/npm-entry.ts --bundle --minify --outfile=/repo/browser/test/pages/npm.js --log-level=warning"
+node_run browser "rm -rf /tmp/c && mkdir /tmp/c && cd /tmp/c && npm init -y >/dev/null && npm install --no-audit --no-fund /repo/dist/feedback-kit-0.1.2.tgz esbuild@0.28.2 >/dev/null && npx esbuild /repo/browser/test/pages/npm-entry.ts --bundle --minify --outfile=/repo/browser/test/pages/npm.js --log-level=warning"
 docker run -d --name fbk-page --network "$NET" --memory 256m -v "$ROOT/browser/test/pages":/pages:ro "$PY_IMAGE" \
   python -m http.server 8080 -d /pages >/dev/null
 

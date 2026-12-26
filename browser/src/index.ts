@@ -43,10 +43,10 @@ export interface Options {
   /** The app's version or build, sent with every entry. */
   version?: string;
   /**
-   * Whether the visitor is signed in, asked each time the form opens. Then a tick to be contacted
-   * through the account replaces the email field. Needs the server's account check.
+   * For a signed-in visitor return true or headers for the server's account check.
+   * Asked when the form opens on the endpoint's origin. Only sent with contact consent.
    */
-  account?: () => boolean;
+  account?: () => boolean | Record<string, string>;
 }
 
 export interface Open {
@@ -55,6 +55,8 @@ export interface Open {
   context?: Record<string, string>;
   /** Label to text. Shown with a checkbox, sent only if ticked. */
   details?: Record<string, string>;
+  /** Detail labels to tick when the person has just asked to report them. */
+  ticked?: readonly string[];
 }
 
 const EN: Texts & { kinds: Record<string, string> } = {
@@ -153,7 +155,9 @@ let root: ShadowRoot | undefined;
 let host: HTMLElement | undefined;
 let dialog: HTMLDialogElement | undefined;
 // Kept until sent, so closing the form by mistake loses nothing.
-let draft = { message: "", email: "", contact: false };
+let draft = { message: "", email: "", contact: "" };
+// Keep manual choices only for unchanged details in the draft.
+const choices = new Map<string, { value: string; checked: boolean }>();
 // One ID per entry, kept while the same entry is repeated, so the server stores it once.
 let attempt = { body: "", id: "" };
 // While a send is under way, opening the form shows it as it is.
@@ -179,16 +183,19 @@ function uuid(): string {
 }
 
 /** Send until the server confirms or the repeats run out. Return the last status, 0 for no answer. */
-async function deliver(endpoint: string, body: string, cookies: boolean): Promise<number> {
+async function deliver(endpoint: string, body: string, account?: Headers): Promise<number> {
+  const headers = new Headers(account);
+  headers.set("Content-Type", "application/json");
   for (let tries = 0; ; tries++) {
     let status = 0;
     let wait = 0;
     try {
       const response = await fetch(endpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         // Only to find the account of a person who may be contacted through it.
-        credentials: cookies ? "same-origin" : "omit",
+        mode: account ? "same-origin" : "cors",
+        credentials: account ? "same-origin" : "omit",
         // Under no-referrer, browsers send Origin: null with a same-origin POST, which is refused.
         // This sends only the origin, never the page's path or query.
         referrerPolicy: "strict-origin",
@@ -253,10 +260,19 @@ export function open(about: Open = {}): void {
   let kind = kinds.some(([value]) => value === about.kind) ? about.kind! : kinds[0][0];
   const context = about.context ?? {};
   const details = Object.entries(about.details ?? {});
-  const ticked = new Set<string>();
+  const ticked = new Set(about.ticked);
+  for (const [label, choice] of choices) {
+    if (!unsent() || !details.some(([key, value]) => key === label && value === choice.value)) choices.delete(label);
+    else if (choice.checked) ticked.add(label);
+    else ticked.delete(label);
+  }
   // A path such as //x would read as another host.
   const page = cut(location.pathname.replace(/^\/+/, "/"), PAGE_CHARS);
-  const signedIn = settings.account?.() ?? false;
+  const endpoint = new URL(settings.endpoint, document.baseURI);
+  const account = endpoint.origin === location.origin && settings.account?.();
+  const signedIn = !!account;
+  const headers = new Headers(typeof account === "object" ? account : undefined);
+  const identity = account === true ? "true" : account ? JSON.stringify([...headers]) : "";
   // Sent with every entry under fixed keys, shown with the form's labels, unless the app sets them.
   const automatic: [string, string, string][] = [
     ["title", texts.pageTitle, cut(document.title.trim(), 200)],
@@ -288,13 +304,13 @@ export function open(about: Open = {}): void {
   message.value = draft.message;
   const email = h("input", { name: "email", type: "email", maxlength: "254", autocomplete: "email" });
   email.value = draft.email;
-  const contact = h("input", { name: "contact", type: "checkbox", checked: draft.contact });
+  const contact = h("input", { name: "contact", type: "checkbox", checked: signedIn && draft.contact === identity });
   const preview = h("dl");
   const error = h("p", { class: "error", role: "alert" });
   const send = h("button", { type: "submit", class: "primary" }, texts.send);
 
   const update = (): void => {
-    draft = { message: message.value, email: email.value, contact: contact.checked };
+    draft = { message: message.value, email: email.value, contact: contact.checked ? identity : "" };
     const reach: [string, string][] = signedIn
       ? contact.checked
         ? [[texts.contactLabel, texts.contactHint]]
@@ -335,8 +351,11 @@ export function open(about: Open = {}): void {
       { class: "choice" },
       h("input", {
         type: "checkbox",
+        checked: ticked.has(label),
         change: (event: Event) => {
-          if ((event.target as HTMLInputElement).checked) ticked.add(label);
+          const checked = (event.target as HTMLInputElement).checked;
+          choices.set(label, { value, checked });
+          if (checked) ticked.add(label);
           else ticked.delete(label);
           update();
         },
@@ -354,7 +373,7 @@ export function open(about: Open = {}): void {
     h(
       "div",
       { class: "actions" },
-      h("button", { type: "button", click: () => open(about) }, texts.more),
+      h("button", { type: "button", click: () => open({ ...about, ticked: undefined }) }, texts.more),
       h("button", { type: "button", class: "primary", click: close }, texts.close),
     ),
   );
@@ -392,14 +411,15 @@ export function open(about: Open = {}): void {
     // Changed text is a new entry. The same text again is the same entry, even if it was stored.
     if (body !== attempt.body) attempt = { body, id: uuid() };
     sending = true;
-    const status = await deliver(settings.endpoint, JSON.stringify({ id: attempt.id, ...entry }), reached).finally(() => {
+    const status = await deliver(endpoint.href, JSON.stringify({ id: attempt.id, ...entry }), reached ? headers : undefined).finally(() => {
       sending = false;
     });
     lock(false);
     send.disabled = false;
     send.textContent = status === 201 ? texts.send : texts.retry;
     if (status === 201) {
-      draft = { message: "", email: "", contact: false };
+      draft = { message: "", email: "", contact: "" };
+      choices.clear();
       attempt = { body: "", id: "" };
       form.hidden = true;
       done.hidden = false;

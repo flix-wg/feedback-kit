@@ -253,6 +253,44 @@ test.describe("same origin", () => {
     for (const value of Object.values(fields)) expect(shown).toContain(value);
   });
 
+  test("starts with the requested details and keeps only draft choices for unchanged values", async ({ page }) => {
+    await page.goto(SAME);
+    const sent = await intercept(page);
+    const report = (search: string) =>
+      page.evaluate((search) =>
+        (window as unknown as { feedbackKit: { open: (o: object) => void } }).feedbackKit.open({
+          details: { ref: "E42", search, code: "A1" },
+          ticked: ["ref", "code", "unknown"],
+        }), search);
+    await report("graphs");
+    const dialog = page.getByRole("dialog");
+    const ref = dialog.getByRole("checkbox", { name: "ref: E42" });
+    const search = dialog.getByRole("checkbox", { name: /search:/ });
+    const preview = dialog.getByRole("region", { name: "What will be sent" });
+    await expect(ref).toBeChecked();
+    await expect(preview).toContainText("E42");
+    await expect(search).not.toBeChecked();
+    await ref.uncheck();
+    await search.check();
+    await dialog.getByRole("textbox", { name: "Message" }).fill("Broken link");
+    await page.keyboard.press("Escape");
+    await report("graphs");
+    await expect(ref).not.toBeChecked();
+    await expect(search).toBeChecked();
+    await report("other");
+    await expect(search).not.toBeChecked();
+    await expect(preview).not.toContainText("E42");
+    await dialog.getByRole("button", { name: "Send", exact: true }).click();
+    await dialog.getByRole("button", { name: "Send more" }).click();
+    expect(sent().context).toEqual({
+      title: expect.any(String),
+      width: expect.any(String),
+      language: expect.any(String),
+      code: "A1",
+    });
+    await expect(dialog.getByRole("checkbox", { checked: true })).toHaveCount(0);
+  });
+
   test("sends a detail only once it is ticked", async ({ page }) => {
     await page.goto(SAME);
     const sent = await intercept(page);
@@ -345,9 +383,45 @@ test.describe("other origin", () => {
 test.describe("account", () => {
   test.skip(!PAGE, "PAGE is not set");
 
+  test("uses the headers from opening only for contact and clears consent on an account switch", async ({ page }) => {
+    await page.goto(`${PAGE}/npm.html?same`);
+    const switchAccount = (token: string) => page.evaluate((token) => {
+      const session = window as unknown as { headers?: Record<string, string> };
+      session.headers ??= { "content-TYPE": "text/plain" };
+      session.headers["X-Session"] = token;
+    }, token);
+    await switchAccount("first");
+    const report = page.getByRole("button", { name: /Something wrong/ });
+    await report.click();
+    const tick = page.getByRole("checkbox", { name: /You may contact/ });
+    await tick.check();
+    const message = page.getByRole("textbox", { name: "Message" });
+    await message.fill("Please write back.");
+    await switchAccount("second");
+    await intercept(page, 403);
+    const request = page.waitForRequest("**/api/feedback");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    expect((await request).headers()).toMatchObject({ "x-session": "first", "content-type": "application/json" });
+    await expect(page.getByRole("alert")).toContainText("Not sent");
+    await page.keyboard.press("Escape");
+    await report.click();
+    await expect(message).toHaveValue("Please write back.");
+    await expect(tick).not.toBeChecked();
+    const anonymous = page.waitForRequest("**/api/feedback");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    expect((await anonymous).headers()).not.toHaveProperty("x-session");
+  });
+
+  test("does not offer account contact on another origin", async ({ page }) => {
+    await page.goto(`${PAGE}/npm.html`);
+    await page.evaluate(() => document.body.setAttribute("data-signed-in", ""));
+    await page.getByRole("button", { name: /Something wrong/ }).click();
+    await expect(page.getByRole("textbox", { name: /Email/ })).toBeVisible();
+  });
+
   test("offers a signed-in person the account, and keeps the text when the session is over", async ({ page }) => {
     const problems = watch(page);
-    await page.goto(`${PAGE}/npm.html`);
+    await page.goto(`${PAGE}/npm.html?same`);
     await page.evaluate(() => document.body.setAttribute("data-signed-in", ""));
     const bodies: Record<string, unknown>[] = [];
     await page.route("**/api/feedback", (route) => {
