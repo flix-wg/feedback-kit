@@ -273,6 +273,9 @@ def router(
         if isinstance(parsed, str):
             return _answer(400, parsed, cors)
         entry, contact = parsed
+        # The browser sends its cookie only to its own host, so other origins never link an account.
+        if contact and "Access-Control-Allow-Origin" in cors:
+            return _answer(400, "contact", cors)
         if wait := limits.app(entry.app):
             return _answer(429, "rate_limited", cors, retry_after=wait)
         if contact and account:

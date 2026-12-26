@@ -30,8 +30,8 @@ package and `SHA256SUMS`. There is nothing on PyPI or npm. Install from the rele
 the hash if your tool takes one:
 
 ```sh
-pip install "feedback-kit @ https://github.com/flix-wg/feedback-kit/releases/download/v0.1.0/feedback_kit-0.1.0-py3-none-any.whl"
-npm install https://github.com/flix-wg/feedback-kit/releases/download/v0.1.0/feedback-kit-0.1.0.tgz
+pip install "feedback-kit @ https://github.com/flix-wg/feedback-kit/releases/download/v0.1.1/feedback_kit-0.1.1-py3-none-any.whl"
+npm install https://github.com/flix-wg/feedback-kit/releases/download/v0.1.1/feedback-kit-0.1.1.tgz
 ```
 
 With uv: `uv add "feedback-kit @ <the same URL>"`; `uv.lock` then records the hash, as
@@ -115,7 +115,8 @@ replaces any text, `lang` picks English or German, `button: false` leaves the bu
 `version` is sent with every entry. The form also sends, and shows, the page title, the window
 width and the browser's language, as `title`, `width` and `language` in `context`, unless your
 context sets those keys. Your fields come first; the form sends at most ten and cuts long values,
-always as the preview shows them.
+always as the preview shows them. `unsent()` says whether the form holds text not sent yet, for
+example before your app reloads the page after a sign-out.
 `window.feedbackKit.open` does the same for the script tag.
 
 ### Contact through the account
@@ -124,7 +125,7 @@ In an app with accounts, a signed-in person can tick "You may contact me about t
 typing an address. The widget then sends `contact: true` with the page's cookies, never an ID or
 an address. The server asks your app for the account of that session and stores what it returns,
 so you can find the address through the account. Without the tick, no cookie is sent and your
-callback is not called. It works only on the endpoint's own host.
+callback is not called. It works only on the endpoint's own host; listed origins cannot tick it.
 
 ```ts
 init({ endpoint: "/api/feedback", app: "my-app", account: () => signedIn });
@@ -139,7 +140,7 @@ router(store, apps={"my-app"}, account=account)
 
 `account` is asked each time the form opens. Without the router's callback, a tick is refused. If
 the callback returns None, nothing is stored, the answer is 401 `signed_out`, and the form keeps the
-text and asks to sign in again or send without the tick. Any cookie your app sets in the callback,
+text and suggests sending without the tick, or copying the text before signing in again. Any cookie your app sets in the callback,
 for example a renewed session, goes out with the answer. If your accounts are in the same database,
 make `account` a reference to them with `ON DELETE CASCADE`, so deleting an account deletes its
 feedback.

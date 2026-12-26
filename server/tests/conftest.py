@@ -54,10 +54,12 @@ async def clean(admin: AsyncEngine) -> AsyncEngine:
     return admin
 
 
-def engine_as(role: str) -> AsyncEngine:
+def engine_as(role: str, **connect: Any) -> AsyncEngine:
     """Like a host app's engine: a small pool."""
     url = ADMIN_URL.set(username=role, password=PASSWORD)
-    return create_async_engine(url, pool_size=2, max_overflow=0, pool_timeout=5)
+    return create_async_engine(
+        url, pool_size=2, max_overflow=0, pool_timeout=5, connect_args=connect
+    )
 
 
 @asynccontextmanager
@@ -90,9 +92,13 @@ async def serve(clean: AsyncEngine) -> AsyncGenerator[Serve]:
     stack: list[tuple[Any, AsyncEngine, httpx.AsyncClient]] = []
 
     async def start(
-        *, role: str = "writer", retention_days: int = 365, **options: Any
+        *,
+        role: str = "writer",
+        retention_days: int = 365,
+        connect: dict[str, Any] | None = None,
+        **options: Any,
     ) -> httpx.AsyncClient:
-        engine = engine_as(role)
+        engine = engine_as(role, **(connect or {}))
         app = FastAPI()
         app.include_router(
             router(Store(engine, retention_days=retention_days), apps={"demo"}, **options),

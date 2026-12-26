@@ -84,7 +84,7 @@ const EN: Texts & { kinds: Record<string, string> } = {
   more: "Send more",
   failed: "Not sent. Your text is still here.",
   limited: "Not sent: too many messages. Try again later. Your text is still here.",
-  signedOut: "Not sent: you are no longer signed in. Sign in again, or send without the tick. Your text is still here.",
+  signedOut: "Not sent: you are no longer signed in. Send it without the tick, or copy your text before you sign in again.",
   kinds: { general: "General", problem: "Something doesn’t work", idea: "Idea" },
 };
 
@@ -115,7 +115,7 @@ const DE: typeof EN = {
   more: "Noch etwas senden",
   failed: "Nicht gesendet. Der Text bleibt hier.",
   limited: "Nicht gesendet: zu viele Nachrichten. Bitte später erneut versuchen. Der Text bleibt hier.",
-  signedOut: "Nicht gesendet: Sie sind nicht mehr angemeldet. Bitte neu anmelden oder ohne Häkchen senden. Der Text bleibt hier.",
+  signedOut: "Nicht gesendet: Sie sind nicht mehr angemeldet. Senden Sie ohne Häkchen, oder kopieren Sie Ihren Text, bevor Sie sich neu anmelden.",
   kinds: { general: "Allgemein", problem: "Etwas funktioniert nicht", idea: "Idee" },
 };
 
@@ -158,6 +158,11 @@ let draft = { message: "", email: "", contact: false };
 let attempt = { body: "", id: "" };
 // While a send is under way, opening the form shows it as it is.
 let sending = false;
+
+/** Control characters the server refuses, such as a form feed pasted from a PDF, become spaces. */
+function clean(text: string, breaks = true): string {
+  return text.replace(breaks ? /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g : /[\x00-\x1f\x7f]/g, " ");
+}
 
 /** Cut by code points, so an emoji is never split in half. */
 function cut(text: string, most: number): string {
@@ -231,6 +236,11 @@ function clicked(event: MouseEvent): void {
   open({ kind: target.getAttribute("data-feedback") || undefined, context });
 }
 
+/** Whether the form holds text not sent yet, so the page can avoid a reload that would lose it. */
+export function unsent(): boolean {
+  return sending || draft.message.trim() !== "";
+}
+
 export function open(about: Open = {}): void {
   if (!options || !dialog) throw new Error("feedback-kit: call init() first");
   if (sending) {
@@ -244,7 +254,8 @@ export function open(about: Open = {}): void {
   const context = about.context ?? {};
   const details = Object.entries(about.details ?? {});
   const ticked = new Set<string>();
-  const page = cut(location.pathname, PAGE_CHARS);
+  // A path such as //x would read as another host.
+  const page = cut(location.pathname.replace(/^\/+/, "/"), PAGE_CHARS);
   const signedIn = settings.account?.() ?? false;
   // Sent with every entry under fixed keys, shown with the form's labels, unless the app sets them.
   const automatic: [string, string, string][] = [
@@ -261,10 +272,14 @@ export function open(about: Open = {}): void {
       ...own.map(([key, value]): [string, string, string] => [key, key, value]),
       ...automatic.filter(([key]) => !keys.has(key)),
     ]
-      .filter(([key, , value]) => key.trim() && value)
+      .map(([key, label, value]): [string, string, string] => {
+        const tidy = clean(key, false).trim();
+        return [tidy, label === key ? tidy : label, clean(value)];
+      })
+      .filter(([key, , value]) => key && value)
       .slice(0, CONTEXT_FIELDS)
       .map(([key, label, value]) => {
-        const short = cut(key.trim(), LABEL_CHARS);
+        const short = cut(key, LABEL_CHARS);
         return [short, label === key ? short : label, cut(value, VALUE_CHARS)];
       });
   };
@@ -289,7 +304,7 @@ export function open(about: Open = {}): void {
         : [];
     const rows: [string, string][] = [
       [texts.topic, kinds.find(([value]) => value === kind)![1]],
-      [texts.message, message.value.trim() || "—"],
+      [texts.message, clean(message.value).trim() || "—"],
       [texts.page, page],
       ...reach,
       ...sent().map(([, label, value]): [string, string] => [label, value]),
@@ -368,7 +383,7 @@ export function open(about: Open = {}): void {
     const entry = {
       app: settings.app,
       kind,
-      message: message.value.trim(),
+      message: clean(message.value).trim(),
       page,
       context: Object.fromEntries(sent().map(([key, , value]) => [key, value])),
       ...(signedIn ? (reached ? { contact: true } : {}) : { email: email.value.trim() }),

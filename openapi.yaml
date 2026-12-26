@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: feedback-kit
-  version: 0.1.0
+  version: 0.1.1
   description: |
     The contract between the widget and any server. Paths are relative to where the endpoint is
     mounted, such as /api/feedback; "/" stands for that path itself, without a trailing slash:
@@ -26,7 +26,7 @@ paths:
 
         `contact: true` is the one exception: the page sends its cookies, and the server asks the
         host app for the signed-in account and stores its ID. That works only for pages on the
-        endpoint's own host. Without `contact`, no cookie is read.
+        endpoint's own host; from a listed origin it is refused. Without `contact`, no cookie is read.
 
         201 comes only once the entry is committed. Send the same `id` again after a lost answer
         or a 429, 502, 503 or 504: it is stored once, and every repeat gets the same 201, whether
@@ -110,7 +110,7 @@ components:
           default: ""
         contact:
           type: boolean
-          description: The signed-in person may be contacted through their account, which the server finds from the session. Not together with `email`, and refused where the server checks no accounts.
+          description: The signed-in person may be contacted through their account, which the server finds from the session. Not together with `email`, and refused where the server checks no accounts or the page is on a listed origin.
           default: false
     Error:
       type: object

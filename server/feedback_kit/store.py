@@ -28,6 +28,11 @@ class Entry:
 
 # Server-side limits, so a slow or locked table never holds a connection for long.
 _LIMITS = (text("SET LOCAL statement_timeout = '3s'"), text("SET LOCAL lock_timeout = '2s'"))
+# Shorter for the purge, below any host's own client timeout, so the server gives it up first.
+_PURGE_LIMITS = (
+    text("SET LOCAL statement_timeout = '1s'"),
+    text("SET LOCAL lock_timeout = '500ms'"),
+)
 # At most the oldest hour of expired entries at a time, so a backlog never takes long.
 _PURGE = text(
     "DELETE FROM feedback.entries WHERE created_at < LEAST("
@@ -54,12 +59,6 @@ class Store:
         async with self._engine.begin() as connection:
             for limit in _LIMITS:
                 await connection.execute(limit)
-            # A locked or slow purge is given up, never the entry.
-            try:
-                async with connection.begin_nested():
-                    await self._purge(connection)
-            except DBAPIError as error:
-                log.warning("feedback purge failed: %s", type(error).__name__)
             result = await connection.execute(
                 _INSERT,
                 {
@@ -73,6 +72,14 @@ class Store:
                     "account": entry.account,
                 },
             )
+            # After the entry, and given up when locked or slow, so it never costs the entry.
+            try:
+                async with connection.begin_nested():
+                    for limit in _PURGE_LIMITS:
+                        await connection.execute(limit)
+                    await self._purge(connection)
+            except DBAPIError as error:
+                log.warning("feedback purge failed: %s", type(error).__name__)
         return result.rowcount == 1
 
     async def purge(self) -> None:
