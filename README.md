@@ -30,8 +30,8 @@ package and `SHA256SUMS`. There is nothing on PyPI or npm. Install from the rele
 the hash if your tool takes one:
 
 ```sh
-pip install "feedback-kit @ https://github.com/flix-wg/feedback-kit/releases/download/v0.1.1/feedback_kit-0.1.1-py3-none-any.whl"
-npm install https://github.com/flix-wg/feedback-kit/releases/download/v0.1.1/feedback-kit-0.1.1.tgz
+pip install "feedback-kit @ https://github.com/flix-wg/feedback-kit/releases/download/v0.1.2/feedback_kit-0.1.2-py3-none-any.whl"
+npm install https://github.com/flix-wg/feedback-kit/releases/download/v0.1.2/feedback-kit-0.1.2.tgz
 ```
 
 With uv: `uv add "feedback-kit @ <the same URL>"`; `uv.lock` then records the hash, as
@@ -110,7 +110,12 @@ init({ endpoint: "/api/feedback", app: "my-app", kinds: { general: "General", da
 open({ kind: "data", context: { "Paper ID": "42" }, details: { Search: query } });
 ```
 
-`context` is always shown and sent. `details` get a checkbox and are sent only if ticked. `texts`
+`context` is always shown and sent. `details` get a checkbox and are sent only if ticked.
+For details the person has just asked to report, use
+`open({ details: { "Error reference": ref }, ticked: ["Error reference"] })`.
+They can untick the detail to leave it out.
+
+`texts`
 replaces any text, `lang` picks English or German, `button: false` leaves the button out,
 `version` is sent with every entry. The form also sends, and shows, the page title, the window
 width and the browser's language, as `title`, `width` and `language` in `context`, unless your

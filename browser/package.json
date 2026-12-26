@@ -1,6 +1,6 @@
 {
   "name": "feedback-kit",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "license": "MIT",
   "description": "A small feedback form whose entries stay in the app's own database",

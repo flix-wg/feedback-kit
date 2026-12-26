@@ -253,6 +253,44 @@ test.describe("same origin", () => {
     for (const value of Object.values(fields)) expect(shown).toContain(value);
   });
 
+  test("starts with the requested details and keeps only draft choices for unchanged values", async ({ page }) => {
+    await page.goto(SAME);
+    const sent = await intercept(page);
+    const report = (search: string) =>
+      page.evaluate((search) =>
+        (window as unknown as { feedbackKit: { open: (o: object) => void } }).feedbackKit.open({
+          details: { ref: "E42", search, code: "A1" },
+          ticked: ["ref", "code", "unknown"],
+        }), search);
+    await report("graphs");
+    const dialog = page.getByRole("dialog");
+    const ref = dialog.getByRole("checkbox", { name: "ref: E42" });
+    const search = dialog.getByRole("checkbox", { name: /search:/ });
+    const preview = dialog.getByRole("region", { name: "What will be sent" });
+    await expect(ref).toBeChecked();
+    await expect(preview).toContainText("E42");
+    await expect(search).not.toBeChecked();
+    await ref.uncheck();
+    await search.check();
+    await dialog.getByRole("textbox", { name: "Message" }).fill("Broken link");
+    await page.keyboard.press("Escape");
+    await report("graphs");
+    await expect(ref).not.toBeChecked();
+    await expect(search).toBeChecked();
+    await report("other");
+    await expect(search).not.toBeChecked();
+    await expect(preview).not.toContainText("E42");
+    await dialog.getByRole("button", { name: "Send", exact: true }).click();
+    await dialog.getByRole("button", { name: "Send more" }).click();
+    expect(sent().context).toEqual({
+      title: expect.any(String),
+      width: expect.any(String),
+      language: expect.any(String),
+      code: "A1",
+    });
+    await expect(dialog.getByRole("checkbox", { checked: true })).toHaveCount(0);
+  });
+
   test("sends a detail only once it is ticked", async ({ page }) => {
     await page.goto(SAME);
     const sent = await intercept(page);

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: feedback-kit
-  version: 0.1.1
+  version: 0.1.2
   description: |
     The contract between the widget and any server. Paths are relative to where the endpoint is
     mounted, such as /api/feedback; "/" stands for that path itself, without a trailing slash:

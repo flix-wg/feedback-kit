@@ -55,6 +55,8 @@ export interface Open {
   context?: Record<string, string>;
   /** Label to text. Shown with a checkbox, sent only if ticked. */
   details?: Record<string, string>;
+  /** Detail labels to tick when the person has just asked to report them. */
+  ticked?: readonly string[];
 }
 
 const EN: Texts & { kinds: Record<string, string> } = {
@@ -154,6 +156,8 @@ let host: HTMLElement | undefined;
 let dialog: HTMLDialogElement | undefined;
 // Kept until sent, so closing the form by mistake loses nothing.
 let draft = { message: "", email: "", contact: false };
+// Keep manual choices only for unchanged details in the draft.
+const choices = new Map<string, { value: string; checked: boolean }>();
 // One ID per entry, kept while the same entry is repeated, so the server stores it once.
 let attempt = { body: "", id: "" };
 // While a send is under way, opening the form shows it as it is.
@@ -253,7 +257,12 @@ export function open(about: Open = {}): void {
   let kind = kinds.some(([value]) => value === about.kind) ? about.kind! : kinds[0][0];
   const context = about.context ?? {};
   const details = Object.entries(about.details ?? {});
-  const ticked = new Set<string>();
+  const ticked = new Set(about.ticked);
+  for (const [label, choice] of choices) {
+    if (!unsent() || !details.some(([key, value]) => key === label && value === choice.value)) choices.delete(label);
+    else if (choice.checked) ticked.add(label);
+    else ticked.delete(label);
+  }
   // A path such as //x would read as another host.
   const page = cut(location.pathname.replace(/^\/+/, "/"), PAGE_CHARS);
   const signedIn = settings.account?.() ?? false;
@@ -335,8 +344,11 @@ export function open(about: Open = {}): void {
       { class: "choice" },
       h("input", {
         type: "checkbox",
+        checked: ticked.has(label),
         change: (event: Event) => {
-          if ((event.target as HTMLInputElement).checked) ticked.add(label);
+          const checked = (event.target as HTMLInputElement).checked;
+          choices.set(label, { value, checked });
+          if (checked) ticked.add(label);
           else ticked.delete(label);
           update();
         },
@@ -354,7 +366,7 @@ export function open(about: Open = {}): void {
     h(
       "div",
       { class: "actions" },
-      h("button", { type: "button", click: () => open(about) }, texts.more),
+      h("button", { type: "button", click: () => open({ ...about, ticked: undefined }) }, texts.more),
       h("button", { type: "button", class: "primary", click: close }, texts.close),
     ),
   );
@@ -400,6 +412,7 @@ export function open(about: Open = {}): void {
     send.textContent = status === 201 ? texts.send : texts.retry;
     if (status === 201) {
       draft = { message: "", email: "", contact: false };
+      choices.clear();
       attempt = { body: "", id: "" };
       form.hidden = true;
       done.hidden = false;
