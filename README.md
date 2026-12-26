@@ -143,6 +143,11 @@ async def account(request: Request) -> str | None:
 router(store, apps={"my-app"}, account=account)
 ```
 
+To guard against an account switch in another tab, `account` can return request headers such as
+`{ "X-Session-Token": token }` instead of `true`. The form remembers them when it opens and sends
+them only with `contact: true` on the same origin. In Python, the `account=` callback receives the
+request and should check the token against the current session before returning an account ID.
+
 `account` is asked each time the form opens. Without the router's callback, a tick is refused. If
 the callback returns None, nothing is stored, the answer is 401 `signed_out`, and the form keeps the
 text and suggests sending without the tick, or copying the text before signing in again. Any cookie your app sets in the callback,
